@@ -9,9 +9,10 @@ interface ChipInputProps {
   name: string;
   disabled?: boolean;
   suggestions?: string[];
+  singleValue?: boolean;
 }
 
-const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, label, name, disabled, suggestions }) => {
+const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, label, name, disabled, suggestions, singleValue }) => {
   const { t } = useI18n();
   const [inputValue, setInputValue] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -42,7 +43,7 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
   const addValue = (text: string) => {
     const typed = text.trim();
     const chip = suggestions?.find((item) => sameChip(item, typed))?.trim() ?? typed;
-    if (chip && !isSelected(chip)) onChange([...value, chip]);
+    if (chip && !isSelected(chip)) onChange(singleValue ? [chip] : [...value, chip]);
     setInputValue('');
     closeSuggestions();
   };

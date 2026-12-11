@@ -68,7 +68,7 @@ import { parseBrowserLoadingState } from '../utils/browser-loading-state';
  */
 type TaskViewState =
   | { kind: 'closed' }
-  | { kind: 'create'; isDraft: boolean }
+  | { kind: 'create'; mode: 'task' | 'draft' | 'uuid' }
   | {
       kind: 'page';
       session: number;
@@ -119,7 +119,9 @@ export function AppContent({
     setTaskView({ kind: 'page', session: pageSessionRef.current, id, value: null });
   }, []);
 
-  const isCreatingDraft = taskView.kind === 'create' && taskView.isDraft;
+  const isCreatingDraft = taskView.kind === 'create' && taskView.mode === 'draft';
+  const isCreatingUuid = taskView.kind === 'create' && taskView.mode === 'uuid';
+  const [uuidQueueRevision, setUuidQueueRevision] = useState(0);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [availableLabels, setAvailableLabels] = useState<string[]>([]);
   const [config, setConfig] = useState<BacklogConfig | null>(null);
@@ -127,7 +129,7 @@ export function AppContent({
   const [milestoneEntities, setMilestoneEntities] = useState<Milestone[]>([]);
   const [archivedMilestones, setArchivedMilestones] = useState<Milestone[]>([]);
   const [showReconnectToast, setShowReconnectToast] = useState(false);
-  const [taskConfirmation, setTaskConfirmation] = useState<{task: Task, isDraft: boolean} | null>(null);
+  const [taskConfirmation, setTaskConfirmation] = useState<string | null>(null);
   
   // Initialization state
   const [isInitialized, setIsInitialized] = useState<boolean | null>(canWrite ? null : true);
@@ -338,13 +340,23 @@ export function AppContent({
     return () => clearTimeout(timer);
   }, [showReconnectToast]);
 
+  useEffect(() => {
+    if (!taskConfirmation) return;
+    const timer = setTimeout(() => setTaskConfirmation(null), 4000);
+    return () => clearTimeout(timer);
+  }, [taskConfirmation]);
+
   const handleNewTask = () => {
-    setTaskView({ kind: 'create', isDraft: false });
+    setTaskView({ kind: 'create', mode: 'task' });
+  };
+
+  const handleNewUuidTask = () => {
+    setTaskView({ kind: 'create', mode: 'uuid' });
   };
 
   const handleNewDraft = () => {
     // Create a draft task (same as new task but with status 'Draft')
-    setTaskView({ kind: 'create', isDraft: true });
+    setTaskView({ kind: 'create', mode: 'draft' });
   };
 
   // Clears the task view without touching the URL: closes the create dialog, and follows a route that no longer
@@ -619,9 +631,22 @@ export function AppContent({
 
   const handleCreateTask = async (taskData: Partial<Task>) => {
     const finalTaskData = isCreatingDraft ? { ...taskData, status: 'Draft' } : taskData;
-    const createdTask = await apiClient.createTask(finalTaskData as Omit<Task, "id" | "createdDate">);
-    setTaskConfirmation({ task: createdTask, isDraft: isCreatingDraft });
-    setTimeout(() => setTaskConfirmation(null), 4000);
+    const input = finalTaskData as Omit<Task, "id" | "createdDate">;
+    if (isCreatingUuid) {
+      try {
+        const { id } = await apiClient.createUuidTask(input);
+        setTaskConfirmation(`Задача создана локально. Временный ID: ${id}`);
+      } finally {
+        // A lost response can still leave a saved card in the queue.
+        setUuidQueueRevision(revision => revision + 1);
+      }
+      return;
+    }
+    const createdTask = await apiClient.createTask(input);
+    setTaskConfirmation(t(isCreatingDraft ? "app.draftCreated" : "app.taskCreated", {
+      title: createdTask.title,
+      id: createdTask.id.replace('task-', ''),
+    }));
     clearTaskView();
     await refreshData();
   };
@@ -679,7 +704,8 @@ export function AppContent({
       hideEmptyColumns={config?.hideEmptyColumns ?? false}
       dateFormat={config?.dateFormat}
       onOpenTask={handleOpenTask}
-      onNewTask={handleNewTask}
+      onNewTask={config ? handleNewTask : undefined}
+      uuidCreation={projectName === 'DocSource' ? { onNewUuidTask: handleNewUuidTask, queueRevision: uuidQueueRevision } : undefined}
       onRefreshData={refreshData}
       onTasksUpdated={applyReorderedTasks}
     />
@@ -749,7 +775,7 @@ export function AppContent({
     availableTypes,
     milestoneEntities,
     archivedMilestoneEntities: archivedMilestones,
-    definitionOfDoneDefaults: config?.definitionOfDone ?? [],
+    definitionOfDoneDefaults: config?.definitionOfDone,
     defaultAssignee: config?.defaultAssignee,
     dateFormat: config?.dateFormat,
   };
@@ -840,8 +866,9 @@ export function AppContent({
         <TaskDetails
           onClose={clearTaskView}
           onSubmit={handleCreateTask}
-          isDraftMode={taskView.isDraft}
-          availableStatuses={taskView.isDraft ? ['Draft', ...statuses] : statuses}
+          isDraftMode={isCreatingDraft}
+          isUuidMode={isCreatingUuid}
+          availableStatuses={isCreatingDraft ? ['Draft', ...statuses] : statuses}
           {...taskDetailsProps}
         />
       )}
@@ -854,10 +881,7 @@ export function AppContent({
       {/* Task Creation Confirmation Toast */}
       {taskConfirmation && (
         <SuccessToast
-          message={t(taskConfirmation.isDraft ? "app.draftCreated" : "app.taskCreated", {
-            title: taskConfirmation.task.title,
-            id: taskConfirmation.task.id.replace('task-', ''),
-          })}
+          message={taskConfirmation}
           onDismiss={() => setTaskConfirmation(null)}
           icon={
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

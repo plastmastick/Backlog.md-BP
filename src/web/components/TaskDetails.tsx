@@ -69,6 +69,7 @@ interface Props {
   availableLabels?: string[];
   availableTasks?: Task[]; // Shared task corpus for dependency selection
   isDraftMode?: boolean; // Whether creating a draft
+  isUuidMode?: boolean;
   availablePriorities?: string[];
   availableTypes?: string[];
   milestoneEntities?: Milestone[];
@@ -227,6 +228,7 @@ export default function TaskDetails({
   milestoneEntities,
   archivedMilestoneEntities,
   isDraftMode,
+  isUuidMode,
   definitionOfDoneDefaults,
   defaultAssignee,
   dateFormat,
@@ -346,6 +348,8 @@ export default function TaskDetails({
   const [typeUpdateError, setTypeUpdateError] = useState<string | null>(null);
   const [isTypeUpdating, setIsTypeUpdating] = useState(false);
   const typeUpdateInFlightRef = useRef(false);
+  const roleUpdateInFlightRef = useRef<string | null>(null);
+  const [roleUpdateOwner, setRoleUpdateOwner] = useState<string | null>(null);
   const [dependencies, setDependencies] = useState<string[]>(task?.dependencies || []);
   const [references, setReferences] = useState<string[]>(task?.references || []);
   const [decisions, setDecisions] = useState<string[]>(task?.decisions || []);
@@ -937,6 +941,10 @@ export default function TaskDetails({
       }
     } catch (err) {
       if (!isCurrent()) return;
+      if (isUuidMode && err instanceof NetworkError) {
+        setError("Ответ о сохранении не получен. Перед повтором проверьте, появилась ли карточка в backlog/task-uuid/.");
+        return;
+      }
       if (isTaskChangedError(err)) {
         setNewVersionAvailable(true);
         return;
@@ -1063,6 +1071,34 @@ export default function TaskDetails({
     } finally {
       typeUpdateInFlightRef.current = false;
       setIsTypeUpdating(false);
+    }
+  };
+
+  const handleInlineRoleChange = async (field: TaskRoleField, values: string[]) => {
+    if (!task || !canChangeProperties || isReadOnly || demoting || roleUpdateInFlightRef.current === recordIdentity) return;
+    const value = values[0]?.trim() || null;
+    if (value === (roles[field] || null)) return;
+    const owner = recordIdentity;
+    const session = editSessionRef.current;
+    const isCurrent = () => recordIdentityRef.current === owner && editSessionRef.current === session;
+    roleUpdateInFlightRef.current = owner;
+    setRoleUpdateOwner(owner);
+    setError(null);
+    try {
+      const updated = await persistTaskUpdates({ [field]: value });
+      if (isCurrent()) setRoles((current) => ({ ...current, [field]: updated[field] ?? "" }));
+      try {
+        await onSaved?.();
+      } catch (error) {
+        console.error("Task role was saved, but refreshing task data failed", error);
+      }
+    } catch (error) {
+      if (isCurrent()) setError(error instanceof Error ? error.message : String(error), field);
+    } finally {
+      if (roleUpdateInFlightRef.current === owner) {
+        roleUpdateInFlightRef.current = null;
+        setRoleUpdateOwner(null);
+      }
     }
   };
 
@@ -1678,6 +1714,15 @@ export default function TaskDetails({
             }}
             className="property-field border-line! text-sm text-ink"
           />
+        ) : canChangeProperties ? (
+          <ChipInput
+            name={field}
+            label={label}
+            value={roles[field] ? [roles[field]] : []}
+            singleValue
+            disabled={roleUpdateOwner === recordIdentity}
+            onChange={(values) => void handleInlineRoleChange(field, values)}
+          />
         ) : (
           <PropertyText value={roles[field]} />
         )}
@@ -1935,7 +1980,7 @@ export default function TaskDetails({
       <Modal
         isOpen
         onClose={closeTask}
-        title={isDraftMode ? t("taskDetails.createNewDraft") : t("taskDetails.createNewTask")}
+        title={isUuidMode ? "Новая задача с UUID" : isDraftMode ? t("taskDetails.createNewDraft") : t("taskDetails.createNewTask")}
         maxWidthClass="max-w-5xl"
         disableEscapeClose
         actions={<div className="flex flex-nowrap items-center justify-end gap-2">{editActions}</div>}

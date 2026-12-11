@@ -34,6 +34,7 @@ import TaskFilterPanel from "./TaskFilterPanel";
 import TaskList from "./TaskList";
 import TaskToolbar from "./TaskToolbar";
 import { Button, SelectPopover } from "./ui";
+import UuidTaskControls from "./UuidTaskControls";
 
 interface TasksPageProps {
 	/** Which layout this route shows: /tasks is the list, /board the board. */
@@ -53,7 +54,8 @@ interface TasksPageProps {
 	hideEmptyColumns: boolean;
 	dateFormat?: string;
 	onOpenTask: (task: Task) => void;
-	onNewTask: () => void;
+	onNewTask?: () => void;
+	uuidCreation?: { onNewUuidTask: () => void; queueRevision: number };
 	onRefreshData: () => Promise<void>;
 	onTasksUpdated: (tasks: Task[], requestTask: Task) => void;
 }
@@ -96,6 +98,7 @@ export default function TasksPage({
 	dateFormat,
 	onOpenTask,
 	onNewTask,
+	uuidCreation,
 	onRefreshData,
 	onTasksUpdated,
 }: TasksPageProps) {
@@ -272,6 +275,8 @@ export default function TasksPage({
 	const priorityChoices = availablePriorities?.length ? availablePriorities : ["high", "medium", "low"];
 	const showStateTabs = layout === "list" && canWrite;
 	const showQuickChips = !isFilterPanelOpen && !effectiveLoading && sourceTasks.length > 0;
+	const boardUuidCreation = canWrite && layout === "board" ? uuidCreation : undefined;
+	const newTask = canWrite && !boardUuidCreation ? onNewTask : undefined;
 
 	// From md up the head stays in place and only the tasks below it scroll, so keyboard focus can never sit under it.
 	return (
@@ -308,8 +313,9 @@ export default function TasksPage({
 						laneMode={laneMode}
 						onLaneModeChange={changeLaneMode}
 						hasTasksWithMilestones={hasTasksWithMilestones}
-						onNewTask={canWrite ? onNewTask : undefined}
+						onNewTask={newTask}
 					/>
+					{boardUuidCreation && <UuidTaskControls {...boardUuidCreation} onLocalApplied={onRefreshData} />}
 					{(showStateTabs || showQuickChips) && (
 						<div className="flex flex-wrap items-center gap-1.5">
 							{showStateTabs && (
@@ -441,7 +447,7 @@ export default function TasksPage({
 					</div>
 				) : (
 					<>
-						{showsEmptyOnboarding && <EmptyProjectBanner onCreateTask={canWrite ? onNewTask : undefined} />}
+						{showsEmptyOnboarding && <EmptyProjectBanner onCreateTask={newTask} />}
 						{showsNoMatches && (
 							<p className="panel-gutter py-10 text-center text-sm text-ink-2">{t("tasks.noTasksMatch")}</p>
 						)}
@@ -470,6 +476,7 @@ export default function TasksPage({
 									onOpenTask={onOpenTask}
 									onRefreshData={onRefreshData}
 									onTasksUpdated={onTasksUpdated}
+									allowQuickCreate={Boolean(newTask)}
 									statuses={statuses}
 									isLoading={isLoading}
 									milestoneEntities={milestoneEntities}

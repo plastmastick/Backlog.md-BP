@@ -30,6 +30,7 @@ interface BoardProps {
   onOpenTask: (task: Task) => void;
   onRefreshData?: () => Promise<void>;
   onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
+  allowQuickCreate?: boolean;
   statuses: string[];
   isLoading: boolean;
   milestoneEntities: Milestone[];
@@ -56,6 +57,7 @@ const Board: React.FC<BoardProps> = ({
   onOpenTask,
   onRefreshData,
   onTasksUpdated,
+  allowQuickCreate = true,
   statuses,
   isLoading,
   milestoneEntities,
@@ -367,7 +369,7 @@ const Board: React.FC<BoardProps> = ({
     onBatchMove: handleBatchMove,
     isSelectionDragging,
     onSelectionDragChange: setIsSelectionDragging,
-    onQuickCreateTask: handleQuickCreateTask,
+    onQuickCreateTask: allowQuickCreate ? handleQuickCreateTask : undefined,
   } : undefined;
 
   const renderColumns = (laneKey: string, targetMilestone?: string | null) => (

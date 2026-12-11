@@ -36,6 +36,7 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 		default_port: config.defaultPort || undefined,
 		browser_hostname: config.browserHostname,
 		remote_operations: config.remoteOperations,
+		uuid_task_publication: config.uuidTaskPublication === true,
 		auto_commit: config.autoCommit,
 		filesystem_only: config.filesystemOnly,
 		zero_padded_ids: config.zeroPaddedIds,

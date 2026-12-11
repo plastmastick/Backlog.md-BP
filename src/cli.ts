@@ -105,6 +105,7 @@ import {
 	type SearchResult,
 	type SearchResultType,
 	type Task,
+	type TaskCreateInput,
 	type TaskListFilter,
 	type TaskSearchResult,
 	type TaskUpdateInput,
@@ -1608,11 +1609,13 @@ addHelpSchema(taskCmd.command("create [title]"), {
 	notes: [
 		'Omitting -a applies configured defaultAssignee when set; pass -a "" to leave unassigned.',
 		"--plan and --notes apply only to already-started work created in an active status; --final-summary applies only to verified work created in a terminal status.",
+		"--uuid queues a root task in backlog/task-uuid/ and prints its temporary ID and project-relative path without committing.",
 	],
 	examples: [
 		'backlog task create "Add OAuth" -d "Why OAuth is needed" --ac "Login succeeds"',
 		'backlog task create "Fix session expiry" --type {{TASK_TYPE:1}} --priority high',
 		'backlog task create -p {{TASK_ID:1}} "Add tests"',
+		'backlog task create "Check a local task" --uuid',
 	],
 })
 	.description("create a new task")
@@ -1631,6 +1634,7 @@ addHelpSchema(taskCmd.command("create [title]"), {
 	.option("--due-date <date>", "set due date (YYYY-MM-DD)")
 	.option("--ordinal <number>", "set non-negative manual ordering value")
 	.option("--draft", "create in drafts instead of on the board")
+	.option("--uuid", "queue a root task with a temporary UUID (incompatible with --draft, --status Draft, and --parent)")
 	.optionsGroup("Checklists and body:")
 	.option(
 		"--ac <criteria>",
@@ -1663,6 +1667,15 @@ addHelpSchema(taskCmd.command("create [title]"), {
 	.optionsGroup("Output:")
 	.option("--plain", "print plain text confirmation (default)")
 	.action(async (title: string | undefined, options) => {
+		const createAsUuid = Boolean(options.uuid);
+		if (
+			createAsUuid &&
+			(options.draft || options.status?.trim().toLowerCase() === "draft" || options.parent !== undefined)
+		) {
+			console.error("--uuid cannot be combined with --draft, --status Draft, or --parent.");
+			process.exitCode = 1;
+			return;
+		}
 		const shouldUseWizard = hasInteractiveTTY && title === undefined && !hasCreateFieldFlags(options);
 		if (!shouldUseWizard && (title === undefined || title.trim().length === 0)) {
 			printMissingRequiredArgument("title");
@@ -1672,6 +1685,11 @@ addHelpSchema(taskCmd.command("create [title]"), {
 		const cwd = await requireProjectRoot();
 		const core = new Core(cwd);
 		await core.ensureConfigLoaded();
+		const enqueueUuidTask = async (input: TaskCreateInput): Promise<void> => {
+			const { id, path } = await core.createUuidTaskFromInput(input);
+			console.log(`Created UUID task ${id}`);
+			console.log(`File: ${path}`);
+		};
 
 		if (shouldUseWizard) {
 			const statuses = await getValidStatuses(core);
@@ -1686,6 +1704,10 @@ addHelpSchema(taskCmd.command("create [title]"), {
 				return;
 			}
 			try {
+				if (createAsUuid) {
+					await enqueueUuidTask(wizardInput);
+					return;
+				}
 				const { task, filePath } = await core.createTaskFromInput(wizardInput);
 				console.log(`Created task ${task.id}`);
 				if (filePath) {
@@ -1724,7 +1746,7 @@ addHelpSchema(taskCmd.command("create [title]"), {
 			const criteria = processAcceptanceCriteriaOptions(options);
 			const milestone =
 				typeof options.milestone === "string" ? await resolveCliMilestoneInput(core, options.milestone) : undefined;
-			const { task, filePath } = await core.createTaskFromInput({
+			const input: TaskCreateInput = {
 				title: title ?? "",
 				description: options.description || options.desc ? String(options.description || options.desc) : undefined,
 				status: createAsDraft ? "Draft" : options.status ? String(options.status) : undefined,
@@ -1747,7 +1769,12 @@ addHelpSchema(taskCmd.command("create [title]"), {
 				acceptanceCriteria: criteria.map((text) => ({ text, checked: false })),
 				definitionOfDoneAdd: toStringArray(options.dod),
 				disableDefinitionOfDoneDefaults: options.dodDefaults === false,
-			});
+			};
+			if (createAsUuid) {
+				await enqueueUuidTask(input);
+				return;
+			}
+			const { task, filePath } = await core.createTaskFromInput(input);
 
 			if (createAsDraft) {
 				console.log(`Created draft ${task.id}`);

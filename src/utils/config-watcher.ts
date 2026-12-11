@@ -20,6 +20,7 @@ const BOOLEAN_CONFIG_KEYS = new Set([
 	"auto_open_browser",
 	"hide_empty_columns",
 	"remote_operations",
+	"uuid_task_publication",
 	"auto_commit",
 	"filesystem_only",
 	"filesystemOnly",
@@ -66,7 +67,9 @@ function hasValidExplicitValues(content: string, config: BacklogConfig): boolean
 		if (key === "definition_of_done" && value.startsWith("[") && !value.endsWith("]")) return false;
 		if (key === "definition_of_done" && config.definitionOfDone === undefined) return false;
 		if ((key === "project_name" || key === "date_format") && !value.replace(/['"]/g, "").trim()) return false;
-		if (BOOLEAN_CONFIG_KEYS.has(key) && !/^(?:true|false)$/i.test(value)) return false;
+		const booleanValue = key === "uuid_task_publication" ? value.replace(/\s+#.*$/, "") : value;
+		if (key === "uuid_task_publication" && rawLine !== rawLine.trimStart()) continue;
+		if (BOOLEAN_CONFIG_KEYS.has(key) && !/^(?:true|false)$/i.test(booleanValue)) return false;
 		if (INTEGER_CONFIG_KEYS.has(key)) {
 			const number = Number(value);
 			if (!/^\d+$/.test(value) || !Number.isSafeInteger(number)) return false;

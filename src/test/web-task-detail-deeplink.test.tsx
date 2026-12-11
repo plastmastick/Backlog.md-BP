@@ -1092,7 +1092,7 @@ describe("task detail routes", () => {
 			const page = taskPageOf(container) as HTMLElement;
 			for (const { field, label } of TASK_ROLE_FIELDS) {
 				const rowLabel = Array.from(page.querySelectorAll("dt")).find((term) => term.textContent === label);
-				expect(rowLabel?.nextElementSibling?.textContent).toBe(roles[field]);
+				expect(rowLabel?.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe(`Remove ${roles[field]}`);
 			}
 
 			await click(findButton(page, "Edit"));

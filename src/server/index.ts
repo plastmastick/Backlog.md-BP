@@ -31,7 +31,7 @@ import { getVersion } from "../utils/version.ts";
 import indexHtml from "../web/index.html";
 import type { BrowserWorkspace } from "../web/lib/workspace.ts";
 import { GROMA_PLUGIN_PREFIX, GROMA_WORK_ROUTE_PREFIX, GromaPluginHost, hasGromaArchitecture } from "./groma-plugin.ts";
-import { BrowserProject, type ProjectSocketData } from "./project.ts";
+import { BrowserProject, type ProjectSocketData, uuidTaskError } from "./project.ts";
 import { workspaceRecordEvents } from "./record-events.ts";
 import { BrowserRecords } from "./record-routes.ts";
 
@@ -101,7 +101,11 @@ export async function findNextAvailablePort(
 	return null;
 }
 
-type RouteHandler = (req: Request & { params: { id: string } }) => Response | Promise<Response>;
+type RouteHandler = (
+	req: Request & { params: { id: string } },
+	server: Server<ProjectSocketData>,
+) => Response | Promise<Response>;
+type RequestGuard = (req: Request, server: Server<ProjectSocketData>) => Response | undefined;
 type Routes = Record<string, Bun.HTMLBundle | Record<string, RouteHandler>>;
 
 function directoryConflict(project: BrowserProject): Response | undefined {
@@ -264,13 +268,18 @@ export class BacklogServer {
 		};
 	}
 
-	private routes(rejectUntrustedBrowserRequest: (req: Request) => Response | undefined): Routes {
+	private routes(rejectUntrustedBrowserRequest: RequestGuard, rejectUnsafeUuidRequest: RequestGuard): Routes {
 		const routes: Routes = { "/": spaIndexHtml };
 		// Bun serves these handlers without going through fetch. Only the static shell contains no project data.
-		function addHandlers(path: string, methods: Record<string, RouteHandler>, project?: BrowserProject) {
+		function addHandlers(
+			path: string,
+			methods: Record<string, RouteHandler>,
+			project?: BrowserProject,
+			guard = rejectUntrustedBrowserRequest,
+		) {
 			for (const [method, handler] of Object.entries(methods)) {
-				methods[method] = (req) =>
-					rejectUntrustedBrowserRequest(req) ?? (project && directoryConflict(project)) ?? handler(req);
+				methods[method] = (req, server) =>
+					guard(req, server) ?? (project && directoryConflict(project)) ?? handler(req, server);
 			}
 			routes[path] = methods;
 		}
@@ -452,6 +461,8 @@ export class BacklogServer {
 			}
 			for (const path of projectPagePaths) routes[base + path] = spaIndexHtml;
 			for (const [path, methods] of Object.entries(project.routes())) addHandlers(base + path, methods, project);
+			for (const [path, methods] of Object.entries(project.uuidTaskRoutes()))
+				addHandlers(base + path, methods, project, rejectUnsafeUuidRequest);
 			if (workspaceTarget && base && project.id && entryById.get(project.id)?.isSuperproject) {
 				const scopeId = project.id;
 				addHandlers(
@@ -507,23 +518,44 @@ export class BacklogServer {
 		// A listener on every address is reached through any of this machine's IP addresses. An IP
 		// address always leads to the machine it names, so that listener accepts every IP address.
 		const wildcardListener = address === "0.0.0.0" || address === "::";
-		const rejectUntrustedBrowserRequest = (req: Request): Response | undefined => {
+		const trustedAuthority = (req: Request): URL | undefined => {
 			const host = req.headers.get("host");
-			if (!host || /[\s/?#@\\]/.test(host)) return new Response("Forbidden", { status: 403 });
+			if (!host || /[\s/?#@\\]/.test(host)) return undefined;
 			let authority: URL;
 			try {
 				authority = new URL(`http://${host}`);
 			} catch {
-				return new Response("Forbidden", { status: 403 });
+				return undefined;
 			}
 			const requestHostname = authority.hostname.replace(/^\[(.*)\]$/, "$1");
-			if (
-				(!allowedHostnames.has(requestHostname) && !(wildcardListener && net.isIP(requestHostname))) ||
-				(req.headers.has("origin") && req.headers.get("origin") !== authority.origin)
-			) {
+			if (allowedHostnames.has(requestHostname) || (wildcardListener && net.isIP(requestHostname))) return authority;
+		};
+		const rejectUntrustedBrowserRequest = (req: Request): Response | undefined => {
+			const authority = trustedAuthority(req);
+			if (!authority || (req.headers.has("origin") && req.headers.get("origin") !== authority.origin)) {
 				return new Response("Forbidden", { status: 403 });
 			}
-			return undefined;
+		};
+		const rejectUnsafeUuidRequest: RequestGuard = (req, server) => {
+			const authority = trustedAuthority(req);
+			// Check the native TCP peer and this listener, not a forwarded host, origin or address.
+			const listener = server.hostname;
+			const peer = server.requestIP(req)?.address;
+			if (
+				!listener ||
+				!isLoopbackBrowserHostname(listener) ||
+				!peer ||
+				!net.isIP(peer) ||
+				!isLoopbackBrowserHostname(peer) ||
+				!authority ||
+				Number(authority.port || 80) !== server.port ||
+				new URL(req.url).origin !== authority.origin
+			) {
+				return uuidTaskError(403, "loopback_required", "Open the board on its local loopback address.");
+			}
+			if ((req.method === "POST" || req.headers.has("origin")) && req.headers.get("origin") !== authority.origin) {
+				return uuidTaskError(403, "same_origin_required", "UUID task changes require the board's own origin.");
+			}
 		};
 
 		// Check if browser should open (config setting or CLI override)
@@ -545,7 +577,7 @@ export class BacklogServer {
 				port: finalPort,
 				hostname: address,
 				development: process.env.NODE_ENV === "development",
-				routes: this.routes(rejectUntrustedBrowserRequest),
+				routes: this.routes(rejectUntrustedBrowserRequest, rejectUnsafeUuidRequest),
 				fetch: async (req: Request, server: Server<ProjectSocketData>) => {
 					const url = new URL(req.url);
 					if (url.pathname === GROMA_WORK_ROUTE_PREFIX || url.pathname.startsWith(`${GROMA_WORK_ROUTE_PREFIX}/`)) {

@@ -2857,6 +2857,7 @@ ${description || `Milestone: ${title}`}`,
 			...config,
 			...(this.configSource === "root" ? { backlogDirectory: this.resolvedBacklogDirName } : {}),
 			definitionOfDone: this.normalizeDefinitionOfDone(config.definitionOfDone),
+			uuidTaskPublication: config.uuidTaskPublication === true,
 		};
 		if (this.configSource === "folder") {
 			delete normalizedConfig.backlogDirectory;
@@ -2974,6 +2975,19 @@ ${description || `Milestone: ${title}`}`,
 		config.hideEmptyColumns = readBoolean("hide_empty_columns");
 		config.defaultPort = readNumber("default_port");
 		config.remoteOperations = readBoolean("remote_operations");
+		// Config generally accepts repeated keys and aliases; a publication opt-in must be explicit.
+		const publicationEntries = isMap(document.contents)
+			? document.contents.items.filter(({ key }) => isScalar(key) && key.value === "uuid_task_publication")
+			: [];
+		const publicationOptIn = publicationEntries[0]?.value;
+		config.uuidTaskPublication =
+			publicationEntries.length === 1 &&
+			isScalar(publicationOptIn) &&
+			publicationOptIn.type === "PLAIN" &&
+			!publicationOptIn.tag &&
+			!publicationOptIn.anchor &&
+			publicationOptIn.value === true &&
+			publicationOptIn.source?.toLowerCase() === "true";
 		config.autoCommit = readBoolean("auto_commit");
 		config.filesystemOnly = readBoolean("filesystem_only");
 		config.zeroPaddedIds = readNumber("zero_padded_ids");
@@ -3007,6 +3021,7 @@ ${description || `Milestone: ${title}`}`,
 			defaultPort: config.defaultPort,
 			browserHostname: config.browserHostname,
 			remoteOperations: config.remoteOperations,
+			uuidTaskPublication: config.uuidTaskPublication,
 			autoCommit: config.autoCommit,
 			filesystemOnly: config.filesystemOnly,
 			zeroPaddedIds: config.zeroPaddedIds,
