@@ -103,6 +103,10 @@ export function AppContent({
   // Advanced by every completed data refresh, whether or not the records visibly changed.
   const [dataVersion, setDataVersion] = useState(0);
   const detailReadGenerationRef = useRef(0);
+  const [uuidQueueRevision, setUuidQueueRevision] = useState(0);
+  const requestOutgoingStatus = useCallback(() => {
+    setUuidQueueRevision(revision => revision + 1);
+  }, []);
 
   const acknowledgeTaskUpdate = useCallback((updated: Task) => {
     // A read started before this successful write cannot replace its acknowledged record.
@@ -110,7 +114,8 @@ export function AppContent({
     setTaskView(current => current.kind === 'page' && current.id === updated.id
       ? { ...current, value: updated } : current);
     setDataVersion(version => version + 1);
-  }, []);
+    requestOutgoingStatus();
+  }, [requestOutgoingStatus]);
 
   // Only the route effect below calls this: a task page opens by navigation (TaskLink, useOpenTask), and this state
   // follows the route.
@@ -121,7 +126,6 @@ export function AppContent({
 
   const isCreatingDraft = taskView.kind === 'create' && taskView.mode === 'draft';
   const isCreatingUuid = taskView.kind === 'create' && taskView.mode === 'uuid';
-  const [uuidQueueRevision, setUuidQueueRevision] = useState(0);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [availableLabels, setAvailableLabels] = useState<string[]>([]);
   const [config, setConfig] = useState<BacklogConfig | null>(null);
@@ -498,6 +502,7 @@ export function AppContent({
   }, [loadAllData]);
 
   const applyReorderedTasks = useCallback((updatedTasks: Task[], requestTask: Task) => {
+    requestOutgoingStatus();
     const current = tasksRef.current;
     if (current.find((task) => task.id === requestTask.id) !== requestTask) return;
     const updatesById = new Map(updatedTasks.map((task) => [task.id, task]));
@@ -516,7 +521,7 @@ export function AppContent({
     setTasks(next);
     // Starting a task changes its readiness; completing or reopening one can also affect its dependents.
     if (statusChanged) void refreshTasksData(false);
-  }, [refreshTasksData]);
+  }, [refreshTasksData, requestOutgoingStatus]);
 
   /**
    * A detail read that could not be shown. A page that has nothing on screen yet cannot stay open,
@@ -638,11 +643,12 @@ export function AppContent({
         setTaskConfirmation(`Задача создана локально. Временный ID: ${id}`);
       } finally {
         // A lost response can still leave a saved card in the queue.
-        setUuidQueueRevision(revision => revision + 1);
+        requestOutgoingStatus();
       }
       return;
     }
     const createdTask = await apiClient.createTask(input);
+    requestOutgoingStatus();
     setTaskConfirmation(t(isCreatingDraft ? "app.draftCreated" : "app.taskCreated", {
       title: createdTask.title,
       id: createdTask.id.replace('task-', ''),
@@ -665,6 +671,7 @@ export function AppContent({
     }
 
     // The task moved even if its commit failed. Refresh it everywhere, but only close the page that started the archive.
+    requestOutgoingStatus();
     const current = taskViewRef.current;
     if (current.kind === 'page' && current.session === session) closeTaskPage();
     await refreshData();

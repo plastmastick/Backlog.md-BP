@@ -5,6 +5,7 @@ import { ContentStore } from "../core/content-store.ts";
 import { UuidPublicationError, UuidTaskPublisher } from "../core/uuid-task-publication.ts";
 import { FileSystem } from "../file-system/operations.ts";
 import { parseMarkdown } from "../markdown/parser.ts";
+import { BoardSyncWorker } from "../server/board-sync.ts";
 import { BacklogServer, resolveBrowserHost } from "../server/index.ts";
 import type { BacklogConfig } from "../types/index.ts";
 import { createTestDirOutsideRepository, safeCleanup } from "./test-utils.ts";
@@ -109,7 +110,7 @@ describe("UUID task routes", () => {
 
 	it("requires trusted authorities and an exact Origin on every write", async () => {
 		await filesystem.saveConfig({ ...config, uuidTaskPublication: true });
-		for (const path of ["", "/publish", "/recover", "/retry"]) {
+		for (const path of ["", "/publish", "/recover", "/retry", "/refresh", "/incoming"]) {
 			const withoutOrigin = await request(path, { method: "POST" });
 			expect(withoutOrigin.status).toBe(403);
 			expect(await withoutOrigin.json()).toMatchObject({ code: "same_origin_required" });
@@ -139,6 +140,7 @@ describe("UUID task routes", () => {
 			await request("/status"),
 			await post("", { title: "Not queued" }),
 			await post("/publish"),
+			await post("/refresh"),
 		]) {
 			expect(response.status).toBe(403);
 			expect(await response.json()).toMatchObject({ code: "loopback_required" });
@@ -288,7 +290,9 @@ describe("UUID task routes", () => {
 		await filesystem.saveConfig({ ...config, uuidTaskPublication: true });
 		expect(await (await fetch(`${origin}/api/tasks`)).json()).toEqual([]);
 		const result = {
-			published: [{ uuid: "TASK-example", id: "TASK-1" }],
+			// An ordinary edited file, without any UUID card, still requires a reload.
+			published: [],
+			changedFileCount: 1,
 			pendingCount: 0,
 			localApplied: true,
 			recovery: "none",
@@ -307,6 +311,81 @@ describe("UUID task routes", () => {
 		} finally {
 			recover.mockRestore();
 			refresh.mockRestore();
+		}
+	});
+
+	it("reads the current project participant directory without changing stored assignments", async () => {
+		const url = `${origin}/api/participants`;
+		const path = join(filesystem.backlogDir, "participants.json");
+		expect(await (await fetch(url)).json()).toEqual([]);
+		await Bun.write(path, '["@sample-owner", "@Sample-Owner", "@sample-analyst"]');
+		const response = await fetch(url);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual(["@sample-owner", "@sample-analyst"]);
+		await Bun.write(path, '["@sample-developer"]');
+		expect(await (await fetch(url)).json()).toEqual(["@sample-developer"]);
+		await Bun.write(path, '["@sample-developer", false]');
+		expect(await (await fetch(url)).json()).toEqual([]);
+	});
+
+	it("rejects unsafe refresh requests and serializes explicit operations behind the incoming check", async () => {
+		const configured = spyOn(BoardSyncWorker.prototype, "isConfigured").mockReturnValue(true);
+		const checking = Promise.withResolvers<Awaited<ReturnType<BoardSyncWorker["run"]>>>();
+		const refreshing = Promise.withResolvers<Awaited<ReturnType<BoardSyncWorker["run"]>>>();
+		const startedCheck = Promise.withResolvers<void>();
+		const startedRefresh = Promise.withResolvers<void>();
+		const refreshCorpus = spyOn(ContentStore.prototype, "refreshLocalTaskCorpus");
+		const publicationStatus = spyOn(UuidTaskPublisher.prototype, "status").mockResolvedValue({
+			pendingCount: 0,
+			busy: true,
+			recovery: "none",
+			retryCandidate: null,
+			recoveredFiles: [],
+		});
+		const run = spyOn(BoardSyncWorker.prototype, "run").mockImplementation((fetchOnly) => {
+			if (fetchOnly) {
+				startedCheck.resolve();
+				return checking.promise;
+			}
+			startedRefresh.resolve();
+			return refreshing.promise;
+		});
+		try {
+			expect((await post("/refresh")).status).toBe(403);
+			await filesystem.saveConfig({ ...config, uuidTaskPublication: true });
+			expect((await post("/refresh", { command: "git" })).status).toBe(400);
+			expect(run).not.toHaveBeenCalled();
+			expect(await (await fetch(`${origin}/api/tasks`)).json()).toEqual([]);
+			expect(await (await request("/status")).json()).toMatchObject({ busy: true });
+			const incoming = post("/incoming");
+			await startedCheck.promise;
+			expect(await (await request("/status")).json()).toMatchObject({ busy: false });
+			const refresh = post("/refresh");
+			checking.resolve({ outcome: "fetched_only", message: "Fetched", incomingCount: 4 });
+			expect(await (await incoming).json()).toEqual({ incomingCount: 4 });
+			await startedRefresh.promise;
+			expect((await post("/refresh")).status).toBe(409);
+			expect((await post("/publish")).status).toBe(409);
+			expect(await (await request("/status")).json()).toMatchObject({ busy: true });
+			refreshing.resolve({ outcome: "updated", message: "Updated", incomingCount: 0 });
+			expect(await (await refresh).json()).toMatchObject({ outcome: "updated", incomingCount: 0 });
+			expect(run.mock.calls).toEqual([[true], [false]]);
+			expect(refreshCorpus).toHaveBeenCalledTimes(1);
+			run.mockResolvedValue({ outcome: "current", message: "Already current", incomingCount: 0 });
+			expect(await (await post("/refresh")).json()).toMatchObject({ outcome: "current" });
+			expect(refreshCorpus).toHaveBeenCalledTimes(2);
+			run.mockRejectedValue(new Error("synthetic credential should not be surfaced"));
+			const failure = await post("/refresh");
+			expect(failure.status).toBe(502);
+			expect(await failure.text()).not.toContain("synthetic credential");
+			expect(await (await request("/status")).json()).toMatchObject({ incomingCount: null });
+		} finally {
+			checking.resolve({ outcome: "fetched_only", message: "Fetched", incomingCount: 4 });
+			refreshing.resolve({ outcome: "updated", message: "Updated", incomingCount: 0 });
+			configured.mockRestore();
+			run.mockRestore();
+			publicationStatus.mockRestore();
+			refreshCorpus.mockRestore();
 		}
 	});
 });

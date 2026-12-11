@@ -124,8 +124,6 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   const { t } = useI18n();
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
   const [dropPosition, setDropPosition] = React.useState<{ index: number; position: 'before' | 'after' | 'self' } | null>(null);
-  // The space around and between the cards; dragging over it, rather than over a card, clears the insertion point.
-  const cardListRef = React.useRef<HTMLDivElement>(null);
   const headingId = React.useId();
   const canDropTask = Boolean(onTaskReorder || onBatchMove);
   const canReorderColumn = Boolean(onTaskReorder) && tasks.length > 1 && tasks.every(task => !task.branch);
@@ -161,7 +159,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     emitColumnReorder(sortByDueDate(tasks).map(t => t.id));
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDrop = (e: React.DragEvent, positionOnCard?: NonNullable<typeof dropPosition>) => {
     e.preventDefault();
     setIsDragOver(false);
     setDropPosition(null);
@@ -186,10 +184,10 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     const columnWithoutDropped = tasks.filter((task) => task.id !== droppedTaskId);
 
     let insertIndex = columnWithoutDropped.length;
-    if (dropPosition) {
+    if (positionOnCard) {
       // 'self' resolves to the card's own spot, so releasing a lifted card in place falls through
       // to the unchanged-order guard below instead of appending it to the end of the column.
-      const { index, position } = dropPosition;
+      const { index, position } = positionOnCard;
       const baseIndex = position === 'after' ? index + 1 : index;
       let count = 0;
       for (let i = 0; i < Math.min(baseIndex, tasks.length); i += 1) {
@@ -238,11 +236,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   
   const handleDragOverColumn = (e: React.DragEvent) => {
     e.preventDefault();
-    // Clear drop position if dragging in empty space
-    const target = e.target as HTMLElement;
-    if (target === e.currentTarget || target === cardListRef.current) {
-      setDropPosition(null);
-    }
+    setDropPosition(null);
   };
 
   const isEmpty = tasks.length === 0;
@@ -259,6 +253,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     if (selectedTaskIds && selectedTaskIds.length > 1 && selectedTaskIds.includes(draggedTaskId)) return;
 
     event.preventDefault();
+    event.stopPropagation();
     if (draggedTaskId === taskId) {
       setDropPosition({ index, position: 'self' });
       return;
@@ -361,12 +356,17 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
         </span>
       </div>
 
-      <div ref={cardListRef} className="space-y-2">
+      <div className="space-y-2">
         {tasks.map((task, index) => (
           <div
             key={task.id}
             className="relative"
             onDragOver={onTaskReorder ? (event) => handleCardDragOver(event, task.id, index) : undefined}
+            onDrop={onTaskReorder ? (event) => {
+              // Only an actual drop on this card may use its insertion position. All column gaps append.
+              event.stopPropagation();
+              handleDrop(event, dropPosition?.index === index ? dropPosition : undefined);
+            } : undefined}
           >
             {/* Drop indicator for before this task */}
             {dropPosition?.index === index && dropPosition.position === 'before' && (

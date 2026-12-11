@@ -75,6 +75,7 @@ const defaultConfig = {
 
 let activeRoot: Root | null = null;
 let activeDom: JSDOM | null = null;
+let participantDirectory: string[] | null = [];
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -411,6 +412,8 @@ const installFetchMock = () => {
 	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		const value = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 		const url = new URL(value, window.location.origin);
+		// Participant suggestions load independently of the task read and write operations tracked below.
+		if (url.pathname === "/api/participants") return json(participantDirectory ?? [], participantDirectory ? 200 : 503);
 		const operation = activeFetchOperation;
 		const call = operation?.start(url, init);
 		const response = call?.manual ? await call.response : await resolveMockResponse(url);
@@ -557,6 +560,30 @@ const press = async (element: Element, key: string, init: KeyboardEventInit = {}
 	});
 };
 
+const participantOptions = (input: HTMLInputElement): HTMLElement[] => {
+	const list = document.getElementById(input.getAttribute("aria-controls") ?? "");
+	return Array.from(list?.querySelectorAll<HTMLElement>("[role='option']") ?? []);
+};
+
+const chooseParticipant = async (input: HTMLInputElement, name: string, via: "keyboard" | "mouse") => {
+	await act(async () => input.focus());
+	if (via === "mouse") await click(input);
+	expect(input.getAttribute("aria-expanded")).toBe("true");
+	const options = participantOptions(input);
+	const index = options.findIndex((option) => option.textContent === name);
+	if (index < 0) throw new Error(`Missing participant option: ${name}`);
+	if (via === "keyboard") {
+		for (let i = 0; i <= index; i++) await press(input, "ArrowDown");
+		expect(input.getAttribute("aria-activedescendant")).toBe(options[index]!.id);
+		await press(input, "Enter");
+	} else {
+		const option = options[index]!;
+		expect(option.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+		await click(option);
+	}
+	expect(input.getAttribute("aria-expanded")).not.toBe("true");
+};
+
 const pressWithHistory = async (element: Element, key: string, init: KeyboardEventInit = {}) => {
 	const expectedPath = window.location.pathname.startsWith("/board") ? "/board" : "/tasks";
 	const navigated = nextHistoryChange(expectedPath);
@@ -675,6 +702,7 @@ const waitForIndicatorExit = () =>
 	});
 
 afterEach(async () => {
+	participantDirectory = [];
 	const fetchErrors: Error[] = [];
 	controlledTimerCleanup?.();
 	for (const cleanup of historyWaitCleanups) cleanup();
@@ -774,6 +802,8 @@ describe("task detail routes", () => {
 	});
 
 	it("keeps confirmed role chips pending, serializes writes, and reports a field error", async () => {
+		const replacement = "@directory-replacement";
+		participantDirectory = [replacement];
 		const task = { ...tasks[0]!, id: "BACK-303", revision: "role-initial", taskTester: "Confirmed tester", taskAuthor: "Confirmed author" };
 		tasks.push(task);
 		try {
@@ -786,8 +816,7 @@ describe("task detail routes", () => {
 				expectRoleWrite("tester", task.id, "taskTester"),
 				expectRoleWrite("author", task.id, "taskAuthor"),
 			]);
-			await setInputValue(tester, "Replacement");
-			await press(tester, "Enter");
+			await chooseParticipant(tester, replacement, "keyboard");
 			expect(tester.parentElement?.textContent).toBe("Confirmed tester");
 			expect(tester.disabled).toBe(true);
 			expect(tester.closest('[aria-busy="true"]')).not.toBeNull();
@@ -798,9 +827,9 @@ describe("task detail routes", () => {
 			await press(author, "Enter");
 			expect(author.disabled).toBe(true);
 			expect(writes.calls.map(({ label }) => label)).toEqual(["tester"]);
-			Object.assign(task, { taskTester: "Replacement", revision: "role-saved" });
-			await respondToRoleWrite(writes, "tester", { taskTester: "Replacement", expectedRevision: "role-initial" }, json(task));
-			expect(tester.parentElement?.textContent).toBe("Replacement");
+			Object.assign(task, { taskTester: replacement, revision: "role-saved" });
+			await respondToRoleWrite(writes, "tester", { taskTester: replacement, expectedRevision: "role-initial" }, json(task));
+			expect(tester.parentElement?.textContent).toBe(replacement);
 			expect(author.parentElement?.textContent).toBe("Confirmed author");
 			await respondToRoleWrite(writes, "author", { taskAuthor: "Invalid Author", expectedRevision: "role-saved" },
 				json({ error: "Invalid participant name", field: "taskAuthor" }, 400));
@@ -812,7 +841,7 @@ describe("task detail routes", () => {
 			expect(error?.getAttribute("role")).toBe("alert");
 			expect(tester.getAttribute("aria-invalid")).toBeNull();
 			await click(edit);
-			expect(page.querySelector<HTMLInputElement>('input[name="taskTester"]')?.value).toBe("Replacement");
+			expect(page.querySelector<HTMLInputElement>('input[name="taskTester"]')?.value).toBe(replacement);
 			expect(page.querySelector<HTMLInputElement>('input[name="taskAuthor"]')?.value).toBe("Confirmed author");
 			await click(Array.from(page.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Cancel")!);
 
@@ -1196,6 +1225,7 @@ describe("task detail routes", () => {
 	});
 
 	it("creates, edits, and reopens a task with participant roles on the full task page", async () => {
+		participantDirectory = ["@directory-first", "@directory-second"];
 		const container = await renderApp("/tasks");
 		const findButton = (view: HTMLElement, label: string) => {
 			const button = Array.from(view.querySelectorAll("button")).find((item) => item.textContent?.trim() === label);
@@ -1235,9 +1265,9 @@ describe("task detail routes", () => {
 		};
 		const roles = {
 			taskAuthor: "Author A",
-			taskAnalyst: "Analyst A",
-			taskDeveloper: "Developer A",
-			taskTester: "Tester A",
+			taskAnalyst: "@directory-second",
+			taskDeveloper: "@directory-first",
+			taskTester: "@directory-second",
 		};
 		const taskUrl = "/tasks/BACK-303/participant-roles";
 		const detailUrl = "/api/task/BACK-303";
@@ -1246,8 +1276,13 @@ describe("task detail routes", () => {
 		const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
 		if (!dialog) throw new Error("Missing new task dialog");
 		for (const { field, label } of TASK_ROLE_FIELDS) {
-			await setInputValue(findTextInput(dialog, label), ` ${roles[field]} `);
+			const input = findTextInput(dialog, label);
+			await chooseParticipant(input, field === "taskAuthor" ? "@directory-first" : roles[field], field === "taskAnalyst" ? "mouse" : "keyboard");
+			if (field === "taskAuthor") await setInputValue(input, ` ${roles[field]} `);
 		}
+		const assignee = dialog.querySelector<HTMLInputElement>("#chip-input-assignee")!;
+		await chooseParticipant(assignee, "@directory-first", "keyboard");
+		await chooseParticipant(assignee, "@directory-second", "mouse");
 		await click(findButton(dialog, "Create"));
 		expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("Title is required");
 		await setInputValue(findTextInput(dialog, "Title"), "Participant roles");
@@ -1264,7 +1299,7 @@ describe("task detail routes", () => {
 		};
 		controlTimer(4000);
 		const createBody = await writeTask(findButton(dialog, "Create"), "POST", "/api/tasks", (body) => Object.assign(task, body));
-		expect(createBody).toMatchObject(roles);
+		expect(createBody).toMatchObject({ ...roles, assignee: ["@directory-first", "@directory-second"] });
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		tasks.push(task);
 		try {
@@ -1279,6 +1314,8 @@ describe("task detail routes", () => {
 			await click(findButton(page, "Edit"));
 			const developer = TASK_ROLE_FIELDS.find(({ field }) => field === "taskDeveloper")!;
 			const tester = TASK_ROLE_FIELDS.find(({ field }) => field === "taskTester")!;
+			await chooseParticipant(findTextInput(page, developer.label), "@directory-second", "mouse");
+			expect(findTextInput(page, developer.label).value).toBe("@directory-second");
 			await setInputValue(findTextInput(page, developer.label), "Developer B");
 			await setInputValue(findTextInput(page, tester.label), "");
 			let discardAttempts = 0;
@@ -1299,6 +1336,7 @@ describe("task detail routes", () => {
 			});
 			expect(updateBody).toMatchObject({
 				expectedRevision: "roles-created",
+				assignee: ["@directory-first", "@directory-second"],
 				taskDeveloper: "Developer B",
 				taskTester: null,
 			});
@@ -1309,13 +1347,33 @@ describe("task detail routes", () => {
 
 			await pushRoute("/tasks");
 			expect(taskPageOf(container)).toBeNull();
+			participantDirectory = ["@directory-reloaded"];
 			await pushRoute(taskUrl, [expectFetch("reopened task", detailUrl)]);
 			const reopenedPage = taskPageOf(container) as HTMLElement;
+			const inline = roleChipInput(container, "taskAuthor");
+			await act(async () => inline.focus());
+			expect(participantOptions(inline).map((option) => option.textContent)).toEqual(["@directory-reloaded"]);
 			await click(findButton(reopenedPage, "Edit"));
 			const savedRoles = { ...roles, taskDeveloper: "Developer B", taskTester: "" };
 			for (const { field, label } of TASK_ROLE_FIELDS) {
 				expect(findTextInput(reopenedPage, label).value).toBe(savedRoles[field]);
 			}
+
+			// No suggestion service must not prevent typing an unlisted assignment into the edit form.
+			await pushRoute("/tasks");
+			participantDirectory = null;
+			await pushRoute(taskUrl, [expectFetch("task with unavailable directory", detailUrl)]);
+			const fallbackPage = taskPageOf(container) as HTMLElement;
+			await click(findButton(fallbackPage, "Edit"));
+			const fallbackRole = findTextInput(fallbackPage, developer.label);
+			await act(async () => fallbackRole.focus());
+			expect(participantOptions(fallbackRole)).toEqual([]);
+			await setInputValue(fallbackRole, "@directory-unlisted");
+			const fallbackBody = await writeTask(findButton(fallbackPage, "Save"), "PUT", "/api/tasks/BACK-303", (body) =>
+				Object.assign(task, { taskDeveloper: body.taskDeveloper, revision: "roles-fallback" }),
+			);
+			expect(fallbackBody.taskDeveloper).toBe("@directory-unlisted");
+			expect(fallbackBody).not.toHaveProperty("taskAuthor");
 		} finally {
 			tasks.splice(tasks.indexOf(task), 1);
 		}

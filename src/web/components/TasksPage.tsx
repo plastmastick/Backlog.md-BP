@@ -12,9 +12,10 @@ import { useI18n } from "../contexts/I18nContext";
 import { APP_PAGES } from "../lib/app-pages.ts";
 import { createLaneMilestoneResolver, type LaneMode } from "../lib/lanes.ts";
 import {
+	CLEAR_TASK_FILTERS,
 	countActiveFilters,
+	getTaskRoleFilterOptions,
 	isFiltered,
-	NO_TASK_FILTERS,
 	readTaskFilters,
 	type TaskPageFilters,
 	toTaskFilterOptions,
@@ -237,6 +238,7 @@ export default function TasksPage({
 	}, [sourceTasks, filters, allMilestones, searchIndex]);
 
 	const assignees = useMemo(() => collectAssignees(sourceTasks), [sourceTasks]);
+	const roleOptions = useMemo(() => getTaskRoleFilterOptions(sourceTasks), [sourceTasks]);
 	const labels = useMemo(() => collectAvailableLabels(sourceTasks, availableLabels), [sourceTasks, availableLabels]);
 	const hasTasksWithMilestones = useMemo(() => {
 		const laneMilestone = createLaneMilestoneResolver(milestoneEntities, archivedMilestones);
@@ -275,12 +277,13 @@ export default function TasksPage({
 	const priorityChoices = availablePriorities?.length ? availablePriorities : ["high", "medium", "low"];
 	const showStateTabs = layout === "list" && canWrite;
 	const showQuickChips = !isFilterPanelOpen && !effectiveLoading && sourceTasks.length > 0;
+	const activeFilterCount = countActiveFilters(filters);
 	const boardUuidCreation = canWrite && layout === "board" ? uuidCreation : undefined;
 	const newTask = canWrite && !boardUuidCreation ? onNewTask : undefined;
 
 	// From md up the head stays in place and only the tasks below it scroll, so keyboard focus can never sit under it.
 	return (
-		<div className="flex min-h-full flex-col md:h-full">
+		<div className="flex min-h-full min-w-0 flex-col md:h-full">
 			<PageHeader
 				title={filters.needsFeedback ? t("nav.waitingForYou") : t(APP_PAGES.tasks.labelKey)}
 				count={
@@ -304,18 +307,20 @@ export default function TasksPage({
 						onToggleReady={() => changeFilters({ ready: !filters.ready })}
 						search={filters.search}
 						onSearchChange={(search) => changeFilters({ search })}
-						activeFilterCount={countActiveFilters(filters)}
+						activeFilterCount={activeFilterCount}
 						filterPanelId={FILTER_PANEL_ID}
 						isFilterPanelOpen={isFilterPanelOpen}
 						onToggleFilterPanel={() => setIsFilterPanelOpen((open) => !open)}
-						isFiltered={filtered}
-						onClearFilters={() => changeFilters(NO_TASK_FILTERS)}
+						isFiltered={filters.ready || filters.needsFeedback || activeFilterCount > 0}
+						onClearFilters={() => changeFilters(CLEAR_TASK_FILTERS)}
 						laneMode={laneMode}
 						onLaneModeChange={changeLaneMode}
 						hasTasksWithMilestones={hasTasksWithMilestones}
 						onNewTask={newTask}
+						syncControls={
+							boardUuidCreation && <UuidTaskControls {...boardUuidCreation} onLocalApplied={onRefreshData} />
+						}
 					/>
-					{boardUuidCreation && <UuidTaskControls {...boardUuidCreation} onLocalApplied={onRefreshData} />}
 					{(showStateTabs || showQuickChips) && (
 						<div className="flex flex-wrap items-center gap-1.5">
 							{showStateTabs && (
@@ -419,6 +424,7 @@ export default function TasksPage({
 							onChange={changeFilters}
 							statuses={statuses}
 							assignees={assignees}
+							roleOptions={roleOptions}
 							labels={labels}
 							types={availableTypes}
 							priorities={availablePriorities}

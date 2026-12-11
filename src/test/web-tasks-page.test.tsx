@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { withReadiness } from "../core/task-detail.ts";
 import type { Milestone, Task } from "../types/index.ts";
+import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import TasksPage from "../web/components/TasksPage.tsx";
 import { apiClient } from "../web/lib/api.ts";
 import type { TaskLayout } from "../web/lib/task-view.ts";
@@ -358,6 +359,58 @@ describe("Tasks page layouts", () => {
 		expect(comboboxValue(assignee)).toBe("@Alex");
 	});
 
+	const roleValues = { taskAuthor: " @Roster ", taskAnalyst: "@Legacy", taskDeveloper: "@Builder", taskTester: "@Checker" };
+	const ROLE_TASKS = [
+		createTask({ id: "task-301", title: "Orchard intake", ...roleValues }),
+		createTask({ id: "task-302", title: "Orchard handoff", ...roleValues, taskAuthor: "@legacy" }),
+		createTask({ id: "task-303", title: "Orchard different roles", taskAuthor: "@roster-extra", taskAnalyst: "@roster", taskDeveloper: "@roster", taskTester: "@roster" }),
+		createTask({ id: "task-304", title: "Orchard complete", status: "Done", ...roleValues, taskAuthor: "@roster" }),
+		createTask({ id: "task-305", title: "Invoices and reports", ...roleValues }),
+		createTask({ id: "task-306", title: "Orchard mismatch", taskAuthor: "@legacy", taskAnalyst: "@other" }),
+		createTask({ id: "task-307", title: "Orchard unassigned", taskAuthor: "  " }),
+	];
+
+	it.each(TASK_ROLE_FIELDS.map(({ field }) => [field] as const))(
+		"matches %s by its own whole value, case-insensitively, in both layouts",
+		async (field) => {
+			const author = field === "taskAuthor";
+			await expectSameTasksInBothLayouts(
+				`${field}=%20%40ROSTER%20`,
+				author ? ["task-301", "task-304", "task-305"] : ["task-303"],
+				ROLE_TASKS,
+			);
+		},
+	);
+
+	it("offers full-source role options and combines role selections with search and status", async () => {
+		const container = renderPage("/board?search=orchard&status=To+Do&taskAuthor=%40ROSTER", { tasks: ROLE_TASKS });
+		expect(boardTaskIds(container)).toEqual(["task-301"]);
+		await click(container.querySelector("button[aria-controls='task-filters']")!);
+		const roleMenu = async (field: string) => {
+			const id = `task-filters-${field}`;
+			await click(container.querySelector(`button[aria-controls='${id}']`)!);
+			return document.getElementById(id)!;
+		};
+		const checkboxes = (menu: HTMLElement) => Array.from(menu.querySelectorAll<HTMLInputElement>("input[type='checkbox']"));
+		const named = (menu: HTMLElement, name: string) => checkboxes(menu).find((input) => input.labels?.[0]?.textContent === name)!;
+
+		const authorMenu = await roleMenu("taskAuthor");
+		expect(checkboxes(authorMenu).map((input) => input.labels?.[0]?.textContent).sort()).toEqual(["@Roster", "@legacy", "@roster-extra"]);
+		expect(named(authorMenu, "@Roster").checked).toBe(true);
+		await click(named(authorMenu, "@legacy"));
+		expect(search().getAll("taskAuthor")).toEqual(["@roster", "@legacy"]);
+		expect(boardTaskIds(container).sort()).toEqual(["task-301", "task-302", "task-306"]);
+
+		const analystMenu = await roleMenu("taskAnalyst");
+		await click(named(analystMenu, "@Legacy"));
+		expect(boardTaskIds(container).sort()).toEqual(["task-301", "task-302"]);
+		await click(named(await roleMenu("taskDeveloper"), "@Builder"));
+		await click(named(await roleMenu("taskTester"), "@Checker"));
+		await click(button(container, "Clear filters"));
+		expect(window.location.search).toBe("?search=orchard");
+		expect(boardTaskIds(container).sort()).toEqual(["task-301", "task-302", "task-303", "task-304", "task-306", "task-307"]);
+	});
+
 	it("searches task descriptions through the shared task search in both layouts", async () => {
 		const container = renderPage("/tasks", { tasks: ORDER_FIXTURE_TASKS, priorities: ORDER_FIXTURE_PRIORITIES });
 		const field = container.querySelector("input[aria-label='Search tasks']") as HTMLInputElement;
@@ -410,7 +463,7 @@ describe("Tasks page layouts", () => {
 		expect(boardTaskIds(container)).toEqual([]);
 	});
 
-	it("clears every filter and the search but keeps the lanes and unrelated parameters", async () => {
+	it("clears every filter but keeps the search, lanes and unrelated parameters", async () => {
 		const container = renderPage(
 			"/board?assignee=alice&label=bug&priority=high&type=Bug&search=login&lane=milestone&view=compact",
 		);
@@ -418,6 +471,9 @@ describe("Tasks page layouts", () => {
 
 		await click(button(container, "Clear filters"));
 
+		expect(window.location.search).toBe("?search=login&lane=milestone&view=compact");
+		expect(boardTaskIds(container)).toEqual(["task-101"]);
+		await typeInto(container.querySelector<HTMLInputElement>("input[aria-label='Search tasks']")!, "");
 		expect(window.location.search).toBe("?lane=milestone&view=compact");
 		expect(boardTaskIds(container).sort()).toEqual(["task-101", "task-102", "task-103", "task-104"]);
 	});

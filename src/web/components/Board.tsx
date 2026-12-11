@@ -372,8 +372,9 @@ const Board: React.FC<BoardProps> = ({
     onQuickCreateTask: allowQuickCreate ? handleQuickCreateTask : undefined,
   } : undefined;
 
+  // Stretch the drop targets to the tallest column in this lane, not to the viewport height.
   const renderColumns = (laneKey: string, targetMilestone?: string | null) => (
-    <div className="grid grow grid-flow-col items-start gap-3 overflow-x-auto pb-3 auto-cols-[minmax(13rem,1fr)] sm:auto-cols-[minmax(15rem,1fr)] lg:auto-cols-[minmax(16.5rem,1fr)]">
+    <div className="grid grow grid-flow-col content-start items-stretch gap-3 overflow-x-auto pb-3 auto-cols-[minmax(13rem,1fr)] sm:auto-cols-[minmax(15rem,1fr)] lg:auto-cols-[minmax(16.5rem,1fr)]">
       {visibleStatuses.map((status) => (
         <TaskColumn
           key={status}
@@ -403,7 +404,7 @@ const Board: React.FC<BoardProps> = ({
       }}
     >
       {updateError && (
-        <div className="mb-4 rounded-control bg-blocked-bg px-4 py-3 text-sm text-blocked transition-colors duration-200">
+        <div role="alert" className="mb-4 rounded-control bg-blocked-bg px-4 py-3 text-sm text-blocked wrap-anywhere transition-colors duration-200">
           {updateError}
         </div>
       )}

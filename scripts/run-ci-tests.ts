@@ -63,8 +63,27 @@ async function runBunTest(
 	return await child.exited;
 }
 
+// The TLS proxy fixture runs Git child processes and needs its own Windows worker.
+const windowsProxyTest = "src/test/git-certificate-trust.test.ts";
+const separateProxyTest = process.platform === "win32";
+const runProxyTest = () =>
+	separateProxyTest
+		? runBunTest(
+				[windowsProxyTest],
+				forwardedArguments
+					.filter((argument) => !argument.startsWith("--parallel"))
+					.map((argument) =>
+						argument.startsWith("--reporter-outfile=") ? argument.replace(/\.xml$/, "-proxy.xml") : argument,
+					),
+				{ skipDomPreload: true },
+			)
+		: 0;
+
 if (profile === "platform") {
-	process.exit(await runBunTest(PLATFORM_CONTRACT_FILES, forwardedArguments, { skipDomPreload: true }));
+	const proxyExit = await runProxyTest();
+	const files = PLATFORM_CONTRACT_FILES.filter((file) => !separateProxyTest || file !== windowsProxyTest);
+	const platformExit = await runBunTest(files, forwardedArguments, { skipDomPreload: true });
+	process.exit(platformExit || proxyExit);
 }
 
 const allTestFiles = [...new Bun.Glob("src/**/*.test.{ts,tsx}").scanSync()]
@@ -88,7 +107,9 @@ const jsdomReference = /["']jsdom["']/;
 for (const file of allTestFiles) {
 	if (jsdomReference.test(await Bun.file(file).text())) domTestFiles.add(file);
 }
-const parallelFiles = allTestFiles.filter((file) => !domTestFiles.has(file));
+const parallelFiles = allTestFiles.filter(
+	(file) => !domTestFiles.has(file) && (!separateProxyTest || file !== windowsProxyTest),
+);
 const domFiles = allTestFiles.filter((file) => domTestFiles.has(file));
 
 // The DOM pass drops --parallel* (single process) and writes its own JUnit file.
@@ -96,6 +117,7 @@ const domArguments = forwardedArguments
 	.filter((argument) => !argument.startsWith("--parallel"))
 	.map((argument) => (argument.startsWith("--reporter-outfile=") ? argument.replace(/\.xml$/, "-dom.xml") : argument));
 
+const proxyExit = await runProxyTest();
 const parallelExit = await runBunTest(parallelFiles, forwardedArguments, { skipDomPreload: true });
 const domExit = await runBunTest(domFiles, domArguments, { skipDomPreload: false });
-process.exit(parallelExit !== 0 ? parallelExit : domExit);
+process.exit(parallelExit || domExit || proxyExit);

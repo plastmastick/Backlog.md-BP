@@ -1,7 +1,7 @@
 {
   "name": "backlog.md",
   "version": "1.57.4",
-  "backlogForkSuffix": "\u04211",
+  "backlogForkSuffix": "\u04212",
   "type": "module",
   "module": "src/cli.ts",
   "files": [
