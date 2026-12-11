@@ -41,7 +41,7 @@ afterEach(() => {
 	globalThis.fetch = originalFetch;
 });
 
-function setupModal() {
+function setupModal(onSaved?: () => void | Promise<void>) {
 	dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost" });
 	const window = dom.window as unknown as Window & typeof globalThis;
 	Object.assign(globalThis, {
@@ -73,6 +73,7 @@ function setupModal() {
 								closeCount += 1;
 							}}
 							defaultAssignee={legacyTask.assignee}
+							onSaved={onSaved}
 							onSubmit={async (payload) => {
 								await apiClient.createTask(payload as Parameters<typeof apiClient.createTask>[0]);
 							}}
@@ -94,18 +95,19 @@ function mockTaskWire(initial = legacyTask, pendingWrite?: Promise<void>) {
 		if (method === "GET") return Response.json(stored);
 		const body = JSON.parse(String(init?.body)) as Partial<Task>;
 		writes.push({ method, body });
-		if (failure === "validation") {
+		const outcome = failure;
+		await pendingWrite;
+		if (outcome === "validation") {
 			return Response.json({ error: "Поле «Тестировщик» должно содержать однострочный текст или null.", field: "taskTester" }, { status: 400 });
 		}
-		if (failure === "write") return Response.json({ error: "Не удалось записать карточку." }, { status: 500 });
-		await pendingWrite;
+		if (outcome === "write") return Response.json({ error: "Не удалось записать карточку." }, { status: 500 });
 		const roles: Partial<Task> = {};
 		for (const [field] of fields) {
 			const role = field in body ? body[field] : stored[field];
 			roles[field] = role?.trim() || null;
 		}
 		stored = { ...stored, ...body, ...roles };
-		if (failure === "lost") throw new TypeError("Network connection interrupted");
+		if (outcome === "lost") throw new TypeError("Network connection interrupted");
 		return Response.json(stored, { status: method === "POST" ? 201 : 200 });
 	}) as typeof globalThis.fetch;
 	return {
@@ -125,13 +127,31 @@ const roleInput = (container: HTMLElement, field: RoleField) => {
 const rolePayload = (body: Partial<Task> = {}): Partial<Task> =>
 	Object.fromEntries(fields.filter(([field]) => field in body).map(([field]) => [field, body[field]]));
 
+const chipInput = (container: HTMLElement, field: RoleField | "assignee") => {
+	const input = container.querySelector<HTMLInputElement>(`#chip-input-${field}`);
+	if (!input) throw new Error(`Missing chip input: ${field}`);
+	return input;
+};
+
 const roleView = (container: HTMLElement) =>
-	Array.from(container.querySelectorAll('section[aria-label="Роли участников"] dl > div'), (row) => [
-		row.querySelector("dt")?.textContent,
-		row.querySelector("dd")?.textContent,
-	]);
+	fields.map(([field]) => {
+		const input = chipInput(container, field);
+		return [input.labels?.[0]?.textContent, input.parentElement?.textContent];
+	});
 
 const change = (input: HTMLInputElement, value: string) => act(async () => setNativeInputValue(input, value));
+
+const press = (input: HTMLInputElement, key: string, isComposing = false) =>
+	act(async () => {
+		input.focus();
+		input.dispatchEvent(new window.KeyboardEvent("keydown", { key, isComposing, bubbles: true, cancelable: true }));
+	});
+
+const clickLabel = (container: HTMLElement, label: string) => {
+	const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+	if (!button) throw new Error(`Missing button: ${label}`);
+	return act(async () => button.click());
+};
 
 const click = (container: HTMLElement, title: string) => {
 	const button = container.querySelector<HTMLButtonElement>(`button[title="${title}"]`);
@@ -147,6 +167,144 @@ const checkFixture = (container: HTMLElement) => {
 };
 
 describe("Task participant roles in the browser", () => {
+	it("assigns, replaces and clears each role inline without resending the rest of the task", async () => {
+		const { writes } = mockTaskWire();
+		const { container, render } = setupModal();
+		await render(legacyTask);
+		const expected: Array<string | null> = fields.map(() => null);
+		const reopenAndCheck = async () => {
+			await render(undefined, false);
+			await render(await apiClient.fetchTask(legacyTask.id));
+			expect(roleView(container)).toEqual(fields.map(([, label], index) => [label, expected[index] ?? "Не назначен"]));
+			checkFixture(container);
+		};
+
+		for (const [index, [field]] of fields.entries()) {
+			const before = writes.length;
+			const input = chipInput(container, field);
+			const value = `Demo ${index}, One`;
+			await change(input, `  ${value}  `);
+			await press(input, ",");
+			await press(input, "Enter", true);
+			expect(writes).toHaveLength(before);
+			await press(input, "Enter");
+			expect(writes.slice(before)).toEqual([{ method: "PUT", body: { [field]: value } }]);
+			expected[index] = value;
+			await reopenAndCheck();
+		}
+		for (const [index, [field]] of fields.entries()) {
+			const before = writes.length;
+			const input = chipInput(container, field);
+			await change(input, expected[index] as string);
+			await press(input, "Enter");
+			expect(writes).toHaveLength(before);
+			const replacement = `@replacement-${index}`;
+			await change(input, replacement);
+			await press(input, "Enter");
+			expect(writes.slice(before)).toEqual([{ method: "PUT", body: { [field]: replacement } }]);
+			expected[index] = replacement;
+			await reopenAndCheck();
+		}
+		await click(container, "Edit");
+		for (const [index, [field]] of fields.entries()) expect(roleInput(container, field).value).toBe(expected[index] as string);
+		await click(container, "Cancel");
+		for (const [index, [field, label]] of fields.entries()) {
+			const before = writes.length;
+			await clickLabel(container, `Очистить роль «${label}»`);
+			expect(writes.slice(before)).toEqual([{ method: "PUT", body: { [field]: null } }]);
+			expected[index] = null;
+			await reopenAndCheck();
+		}
+	});
+
+	it("keeps the confirmed value while writing, then uses the response instead of a stale refresh", async () => {
+		const original = { ...legacyTask, taskTester: "@previous" };
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const { writes } = mockTaskWire(original, promise);
+		let refreshes = 0;
+		const { container, render } = setupModal(() => { refreshes++; });
+		await render(original);
+		const input = chipInput(container, "taskTester");
+		await change(input, "@new-tester");
+		await press(input, "Enter");
+		expect(roleView(container)[3]).toEqual(["Тестировщик", "@previous"]);
+		expect(input.disabled).toBe(true);
+		expect(refreshes).toBe(0);
+		await press(input, "Enter");
+		expect(writes).toHaveLength(1);
+		await act(async () => resolve());
+		expect(refreshes).toBe(1);
+		await render({ ...original });
+		expect(roleView(container)[3]).toEqual(["Тестировщик", "@new-tester"]);
+		await click(container, "Edit");
+		expect(roleInput(container, "taskTester").value).toBe("@new-tester");
+	});
+
+	it("shows inline failures without confirming the edit or replaying a lost response", async () => {
+		const original = { ...legacyTask, taskTester: "@previous" };
+		const { writes, failWith } = mockTaskWire(original);
+		const { container, render } = setupModal();
+		await render(original);
+		failWith("write");
+		await clickLabel(container, "Очистить роль «Тестировщик»");
+		expect(container.querySelector('[role="alert"]')?.textContent).toBe("Не удалось записать карточку.");
+		expect(roleView(container)[3]).toEqual(["Тестировщик", "@previous"]);
+		expect((await apiClient.fetchTask(original.id)).taskTester).toBe("@previous");
+
+		failWith("lost");
+		const input = chipInput(container, "taskTester");
+		await change(input, "@written");
+		await press(input, "Enter");
+		expect(writes).toEqual([
+			{ method: "PUT", body: { taskTester: null } },
+			{ method: "PUT", body: { taskTester: "@written" } },
+		]);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("откройте карточку заново");
+		const persisted = await apiClient.fetchTask(original.id);
+		await render(persisted);
+		expect(roleView(container)[3]).toEqual(["Тестировщик", "@previous"]);
+		await render(undefined, false);
+		await render(persisted);
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(roleView(container)[3]).toEqual(["Тестировщик", "@written"]);
+	});
+
+	it("ignores a late response from a previous card and does not edit read-only roles", async () => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const { writes } = mockTaskWire(legacyTask, promise);
+		const { container, render } = setupModal();
+		await render(legacyTask);
+		const author = chipInput(container, "taskAuthor");
+		await change(author, "@one");
+		await press(author, "Enter");
+		await render({ ...legacyTask, id: "BACK-2", source: "archived", taskAuthor: "@other" });
+		const readOnlyAuthor = chipInput(container, "taskAuthor");
+		expect(readOnlyAuthor.disabled).toBe(true);
+		await press(readOnlyAuthor, "Enter");
+		await act(async () => resolve());
+		expect(roleView(container)[0]).toEqual(["Автор задачи", "@other"]);
+		expect(writes).toHaveLength(1);
+	});
+
+	it("still saves multiple Assignees with Enter without changing roles", async () => {
+		const original = { ...legacyTask, taskDeveloper: "@developer" };
+		const { writes } = mockTaskWire(original);
+		const { container, render } = setupModal();
+		await render(original);
+		const assignee = chipInput(container, "assignee");
+		await change(assignee, "@second");
+		await press(assignee, "Enter");
+		await clickLabel(container, "Remove @demo-owner");
+		expect(writes).toEqual([
+			{ method: "PUT", body: { assignee: ["@demo-owner", "@second"] } },
+			{ method: "PUT", body: { assignee: ["@second"] } },
+		]);
+		await render(undefined, false);
+		await render(await apiClient.fetchTask(original.id));
+		expect(roleView(container)[2]).toEqual(["Разработчик", "@developer"]);
+		expect(container.querySelector('button[aria-label="Remove @second"]')).not.toBeNull();
+	});
+
 	it("omits blank roles on creation and keeps the modal pending until the server confirms the save", async () => {
 		const { promise, resolve } = Promise.withResolvers<void>();
 		const { writes } = mockTaskWire(legacyTask, promise);

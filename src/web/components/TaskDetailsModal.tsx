@@ -95,6 +95,7 @@ type TaskDetailsFormState = {
   definitionOfDone: AcceptanceCriterion[];
   status: string;
   assignee: string[];
+  roles: ReturnType<typeof readRoleValues>;
   labels: string[];
   priority: string;
   taskType: string;
@@ -152,6 +153,7 @@ const buildTaskDetailsFormState = ({
   definitionOfDone: task?.definitionOfDoneItems || (isCreateMode ? defaultDefinitionOfDone : []),
   status: isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")),
   assignee: task?.assignee || createModeAssignee,
+  roles: readRoleValues(task),
   labels: task?.labels || [],
   priority: task?.priority || "",
   taskType: task?.type || "",
@@ -410,6 +412,10 @@ export const TaskDetailsModal: React.FC<Props> = ({
   const [status, setStatus] = useState(isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")));
   const [assignee, setAssignee] = useState<string[]>(task?.assignee || createModeAssignee);
   const [roleForm, setRoleForm] = useState(() => buildRoleForm(task));
+  // An entry is either a pending write (null) or an error for that role in this open card.
+  const inlineRoleChangesRef = useRef(new Map<TaskRoleField, string | null>());
+  const [inlineRoleChanges, setInlineRoleChanges] = useState(() => new Map(inlineRoleChangesRef.current));
+  const hasPendingRoleChange = [...inlineRoleChanges.values()].includes(null);
   const [labels, setLabels] = useState<string[]>(task?.labels || []);
   const [priority, setPriority] = useState<string>(task?.priority || "");
   const [taskType, setTaskType] = useState<string>(task?.type || "");
@@ -501,6 +507,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
   }, [title, description, plan, notes, finalSummary, dueDate, roleForm, criteria, definitionOfDone, baseline]);
 
   const startEditing = () => {
+    if ([...inlineRoleChangesRef.current.values()].includes(null)) return;
     setRoleForm((current) => ({ ...current, initial: current.saved, values: current.saved }));
     setSaveError(null);
     setMode("edit");
@@ -513,6 +520,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
   useEffect(
     () => () => {
       activeDemotionRequest.current = null;
+      inlineRoleChangesRef.current = new Map();
     },
     [],
   );
@@ -520,6 +528,8 @@ export const TaskDetailsModal: React.FC<Props> = ({
   useEffect(() => {
     activeDemotionRequest.current = null;
     setDemoting(false);
+    inlineRoleChangesRef.current = new Map();
+    setInlineRoleChanges(new Map());
   }, [demotionIdentity]);
 
   // Intercept Escape to cancel edit (not close modal) when in edit mode
@@ -605,8 +615,17 @@ export const TaskDetailsModal: React.FC<Props> = ({
       setAssignee((current) =>
         preserveDirtyRefreshValue(current, previousFormState.assignee, nextFormState.assignee, areJsonEqual),
       );
-      // Refresh what the read view shows without changing the open editor's baseline or input.
-      setRoleForm((current) => ({ ...current, saved: readRoleValues(task) }));
+      const activeRoleChanges = new Map(inlineRoleChangesRef.current);
+      setRoleForm((current) => {
+        const saved = { ...current.saved };
+        for (const [field] of TASK_ROLE_FIELDS) {
+          // A refresh of unrelated metadata must not undo a confirmed write or show a pending one.
+          if (!activeRoleChanges.has(field) && previousFormState.roles[field] !== nextFormState.roles[field]) {
+            saved[field] = nextFormState.roles[field];
+          }
+        }
+        return { ...current, saved };
+      });
       setLabels((current) =>
         preserveDirtyRefreshValue(current, previousFormState.labels, nextFormState.labels, areJsonEqual),
       );
@@ -998,6 +1017,35 @@ export const TaskDetailsModal: React.FC<Props> = ({
     }
   };
 
+  const handleInlineRoleChange = async (field: TaskRoleField, value: string | null) => {
+    const changes = inlineRoleChangesRef.current;
+    if (!task || !isOpen || mode !== "preview" || isReadOnly || demoting || changes.get(field) === null) return;
+
+    changes.set(field, null);
+    setInlineRoleChanges(new Map(changes));
+    const isCurrentCard = () => inlineRoleChangesRef.current === changes && demotionIdentityRef.current === demotionIdentity;
+    try {
+      const savedTask = await apiClient.updateTask(task.id, { [field]: value });
+      if (!isCurrentCard()) return;
+      setRoleForm((current) => ({ ...current, saved: { ...current.saved, [field]: savedTask[field] ?? "" } }));
+      changes.delete(field);
+    } catch (error) {
+      if (!isCurrentCard()) return;
+      changes.set(field, error instanceof NetworkError
+        ? "Ответ о сохранении не получен. Перед повтором откройте карточку заново и проверьте назначение."
+        : error instanceof Error ? error.message : "Не удалось сохранить роль.");
+      return;
+    } finally {
+      if (isCurrentCard()) setInlineRoleChanges(new Map(changes));
+    }
+
+    try {
+      await onSaved?.();
+    } catch (error) {
+      console.error("Task role was saved, but refreshing task data failed", error);
+    }
+  };
+
   const handleTaskTypeChange = async (nextType: string) => {
     if (demoting) return;
     if (isReadOnly) return;
@@ -1203,7 +1251,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
 		          {mode === "preview" && !isCreateMode && !isReadOnly ? (
 		            <button
 		              onClick={startEditing}
-		              disabled={demoting}
+		              disabled={demoting || hasPendingRoleChange}
 		              className="inline-flex items-center px-3 py-2 sm:px-4 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-offset-2 dark:focus:ring-offset-gray-900 transition-colors duration-200"
 		              title="Edit"
 		            >
@@ -1876,16 +1924,29 @@ export const TaskDetailsModal: React.FC<Props> = ({
           <section aria-label="Роли участников" className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3">
             <SectionHeader title="Роли участников" />
             {mode === "preview" ? (
-              <dl className="space-y-2">
-                {TASK_ROLE_FIELDS.map(([field, label]) => (
-                  <div key={field}>
-                    <dt className="text-xs font-medium text-gray-600 dark:text-gray-300">{label}</dt>
-                    <dd className="break-words whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100">
-                      {roleForm.saved[field] || "Не назначен"}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
+              <div key={demotionIdentity} className="space-y-2">
+                {TASK_ROLE_FIELDS.map(([field, label]) => {
+                  const saved = roleForm.saved[field];
+                  const change = inlineRoleChanges.get(field);
+                  const errorId = change ? `inline-role-${field}-error` : undefined;
+                  return (
+                    <div key={field} aria-busy={change === null || undefined}>
+                      <ChipInput
+                        name={field}
+                        label={label}
+                        value={saved ? [saved] : []}
+                        onChange={([value]) => void handleInlineRoleChange(field, value ?? null)}
+                        placeholder="Имя и Enter"
+                        disabled={isReadOnly || demoting || change === null}
+                        single={{ emptyLabel: "Не назначен", removeLabel: `Очистить роль «${label}»`, errorId }}
+                      />
+                      {change && (
+                        <p id={errorId} role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{change}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             ) : (
               <div className="space-y-3">
                 {TASK_ROLE_FIELDS.map(([field, label]) => (
