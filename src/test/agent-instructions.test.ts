@@ -199,9 +199,9 @@ describe("addAgentInstructions", () => {
 		expect((firstRun.match(/<!-- BACKLOG\.MD GUIDELINES END -->/g) || []).length).toBe(1);
 	});
 
-	it("writes and refreshes a version marker matching package.json inside the guidelines block (BACK-267)", async () => {
-		const { version } = await Bun.file(join(__dirname, "../../package.json")).json();
-		const versionMarker = `<!-- backlog.md-instructions-version: ${version} -->`;
+	it("writes and refreshes the fork version marker inside the guidelines block", async () => {
+		const { version, backlogForkSuffix } = await Bun.file(join(__dirname, "../../package.json")).json();
+		const versionMarker = `<!-- backlog.md-instructions-version: ${version}-${backlogForkSuffix} -->`;
 		const agentsPath = join(TEST_DIR, "AGENTS.md");
 
 		await addAgentInstructions(TEST_DIR);
