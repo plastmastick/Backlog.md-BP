@@ -1,8 +1,17 @@
-import type { AcceptanceCriterion, Decision, Document, Milestone, ParsedMarkdown, Task } from "../types/index.ts";
+import type {
+	AcceptanceCriterion,
+	Decision,
+	Document,
+	Milestone,
+	ParsedMarkdown,
+	Task,
+	TaskRoles,
+} from "../types/index.ts";
 import { parseSourceQuestion } from "../utils/decision-source-question.ts";
 import { normalizeDueDate } from "../utils/due-date.ts";
 import { normalizePriorityValue } from "../utils/priority-config.ts";
 import { getTaskRevision } from "../utils/task-revision.ts";
+import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { markdownHeader, readMarkdownFile } from "./document-file.ts";
 import { normalizeYamlOpeningLine, parseFrontmatter, preprocessFrontmatter } from "./frontmatter.ts";
 import {
@@ -78,6 +87,11 @@ export function parseTask(content: string): Task {
 	const questions = readTaskQuestions(rawContent);
 
 	const sections = getStructuredSections(rawContent);
+	const roles: TaskRoles = {};
+	for (const { field, key } of TASK_ROLE_FIELDS) {
+		const value = frontmatter[key];
+		if (typeof value === "string" && value.trim()) roles[field] = value;
+	}
 
 	return {
 		revision: getTaskRevision(content),
@@ -89,6 +103,7 @@ export function parseTask(content: string): Task {
 			: frontmatter.assignee
 				? [String(frontmatter.assignee)]
 				: [],
+		...roles,
 		reporter: frontmatter.reporter ? String(frontmatter.reporter) : undefined,
 		createdDate: normalizeDate(frontmatter.created_date),
 		updatedDate: frontmatter.updated_date ? normalizeDate(frontmatter.updated_date) : undefined,

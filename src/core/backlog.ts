@@ -117,6 +117,7 @@ import {
 	taskIdsEqual,
 } from "../utils/task-path.ts";
 import { assertTaskRevision } from "../utils/task-revision.ts";
+import { normalizeTaskRoles, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { applyTaskFilters, createTaskSearchIndex } from "../utils/task-search.ts";
 import { sortByOrdinal } from "../utils/task-sorting.ts";
 import { attachSubtaskSummaries, findDirectSubtasks } from "../utils/task-subtasks.ts";
@@ -334,6 +335,7 @@ function buildUpdatedDateComparableTask(task: Task): Record<string, unknown> {
 		reporter: task.reporter,
 		createdDate: task.createdDate,
 		dueDate: task.dueDate,
+		...Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, task[field] ?? undefined])),
 		labels: task.labels ?? [],
 		milestone: task.milestone,
 		dependencies: task.dependencies ?? [],
@@ -2352,6 +2354,7 @@ export class Core {
 			throw new Error("Title is required to create a task.");
 		}
 		assertSectionInputsSafe(input);
+		const roles = normalizeTaskRoles(input);
 
 		// Determine if this is a draft BEFORE generating the ID
 		const requestedStatus = input.status?.trim();
@@ -2441,6 +2444,7 @@ export class Core {
 				title: input.title.trim(),
 				status: resolvedStatus,
 				assignee: resolvedAssignees,
+				...roles,
 				labels: normalizedLabels,
 				dependencies: validDependencies,
 				references: normalizedReferences,
@@ -2620,7 +2624,15 @@ export class Core {
 		) {
 			assertValidChecklistMarks(task.rawContent ?? "", "DOD");
 		}
+		const roles = normalizeTaskRoles(input);
 		let mutated = false;
+		for (const { field } of TASK_ROLE_FIELDS) {
+			const role = roles[field];
+			if (role !== undefined && role !== (task[field] ?? null)) {
+				task[field] = role;
+				mutated = true;
+			}
+		}
 
 		const applyStringField = (
 			value: string | undefined,

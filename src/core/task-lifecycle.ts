@@ -6,11 +6,13 @@ import {
 	type TaskCommentInput,
 	type TaskCreateInput,
 	type TaskQuestion,
+	type TaskRoles,
 	type TaskUpdateInput,
 } from "../types/index.ts";
 import { decisionIdsEqual } from "../utils/decision-id.ts";
 import { decisionMatchesAnswer } from "../utils/decision-source-question.ts";
 import { normalizeDueDate } from "../utils/due-date.ts";
+import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 
 export type TaskReadOnlyReason = "archived" | "cross-branch" | "static-export";
 
@@ -208,6 +210,15 @@ function readOptionalStringArray(record: Record<string, unknown>, key: string): 
 	return Array.isArray(value) ? (value as string[]) : undefined;
 }
 
+function readTaskRoleInput(payload: Record<string, unknown>): TaskRoles {
+	const roles: TaskRoles = {};
+	// Forward supplied values unchanged: Core validates them after checking the locked revision.
+	for (const { field } of TASK_ROLE_FIELDS) {
+		if (Object.hasOwn(payload, field)) roles[field] = payload[field] as TaskRoles[typeof field];
+	}
+	return roles;
+}
+
 export function normalizeTaskCreatePayload(
 	payload: unknown,
 ): { ok: true; input: TaskCreateInput } | { ok: false; error: string } {
@@ -225,6 +236,7 @@ export function normalizeTaskCreatePayload(
 	return {
 		ok: true,
 		input: {
+			...readTaskRoleInput(payload),
 			title: payload.title,
 			dueDate: dueDate.value ?? undefined,
 			description: readOptionalString(payload, "description"),
@@ -390,5 +402,5 @@ export function normalizeTaskUpdatePayload(
 		}));
 	}
 
-	return { ok: true, input: updateInput };
+	return { ok: true, input: { ...updateInput, ...readTaskRoleInput(payload) } };
 }

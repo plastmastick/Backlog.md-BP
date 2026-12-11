@@ -6,6 +6,7 @@ import type { DuplicateRepairPlan } from "../core/duplicate-task-repair.ts";
 import type { SearchResult, Task } from "../types/index.ts";
 import { buildDependencyGraph } from "../utils/dependency-graph.ts";
 import { isValidTaskId, resolveTaskById } from "../utils/task-id.ts";
+import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import App from "../web/App.tsx";
 import { findCombobox, readComboboxChoices, setNativeInputValue } from "./react-dom-input.ts";
 
@@ -1012,6 +1013,131 @@ describe("task detail routes", () => {
 			() => window.location.pathname === "/board" && taskPageOf(container) === null,
 			"Back to the canonical board",
 		);
+	});
+
+	it("creates, edits, and reopens a task with participant roles on the full task page", async () => {
+		const container = await renderApp("/tasks");
+		const findButton = (view: HTMLElement, label: string) => {
+			const button = Array.from(view.querySelectorAll("button")).find((item) => item.textContent?.trim() === label);
+			if (!button) throw new Error(`Missing ${label} button`);
+			return button;
+		};
+		const findTextInput = (view: HTMLElement, label: string) => {
+			const input = view.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+			if (!input) throw new Error(`Missing ${label} input`);
+			return input;
+		};
+		const writeTask = async (
+			button: HTMLButtonElement,
+			method: "POST" | "PUT",
+			path: string,
+			respond: (body: Partial<Task> & { expectedRevision?: string }) => Task,
+		) => {
+			let body: Partial<Task> & { expectedRevision?: string } = {};
+			const operation = new FetchOperation(`${method} ${path}`, [
+				{
+					label: "task write",
+					match: (url, init) => {
+						if (url.pathname !== path || init?.method !== method) return false;
+						body = JSON.parse(String(init.body));
+						return true;
+					},
+					manual: true,
+				},
+			]);
+			await click(button);
+			await act(async () => {
+				operation.respond("task write", json(respond(body), method === "POST" ? 201 : 200));
+				await operation.settle("task write");
+			});
+			operation.finish();
+			return body;
+		};
+		const roles = {
+			taskAuthor: "Author A",
+			taskAnalyst: "Analyst A",
+			taskDeveloper: "Developer A",
+			taskTester: "Tester A",
+		};
+		const taskUrl = "/tasks/BACK-303/participant-roles";
+		const detailUrl = "/api/task/BACK-303";
+
+		await click(findButton(container, "New task"));
+		const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+		if (!dialog) throw new Error("Missing new task dialog");
+		for (const { field, label } of TASK_ROLE_FIELDS) {
+			await setInputValue(findTextInput(dialog, label), ` ${roles[field]} `);
+		}
+		await click(findButton(dialog, "Create"));
+		expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("Title is required");
+		await setInputValue(findTextInput(dialog, "Title"), "Participant roles");
+
+		const task: Task = {
+			id: "BACK-303",
+			title: "Participant roles",
+			status: "To Do",
+			assignee: [],
+			labels: [],
+			dependencies: [],
+			createdDate: "2026-07-10",
+			revision: "roles-created",
+		};
+		controlTimer(4000);
+		const createBody = await writeTask(findButton(dialog, "Create"), "POST", "/api/tasks", (body) => Object.assign(task, body));
+		expect(createBody).toMatchObject(roles);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		tasks.push(task);
+		try {
+			await pushRoute(taskUrl, [expectFetch("created task", detailUrl)]);
+			const page = taskPageOf(container) as HTMLElement;
+			for (const { field, label } of TASK_ROLE_FIELDS) {
+				const rowLabel = Array.from(page.querySelectorAll("dt")).find((term) => term.textContent === label);
+				expect(rowLabel?.nextElementSibling?.textContent).toBe(roles[field]);
+			}
+
+			await click(findButton(page, "Edit"));
+			const developer = TASK_ROLE_FIELDS.find(({ field }) => field === "taskDeveloper")!;
+			const tester = TASK_ROLE_FIELDS.find(({ field }) => field === "taskTester")!;
+			await setInputValue(findTextInput(page, developer.label), "Developer B");
+			await setInputValue(findTextInput(page, tester.label), "");
+			let discardAttempts = 0;
+			window.confirm = () => {
+				discardAttempts += 1;
+				return false;
+			};
+			await click(findButton(page, "Cancel"));
+			expect(discardAttempts).toBe(1);
+			expect(findTextInput(page, developer.label).value).toBe("Developer B");
+
+			const updateBody = await writeTask(findButton(page, "Save"), "PUT", "/api/tasks/BACK-303", (body) => {
+				return Object.assign(task, {
+					taskDeveloper: body.taskDeveloper,
+					taskTester: body.taskTester,
+					revision: "roles-updated",
+				});
+			});
+			expect(updateBody).toMatchObject({
+				expectedRevision: "roles-created",
+				taskDeveloper: "Developer B",
+				taskTester: null,
+			});
+			expect(updateBody).not.toHaveProperty("taskAuthor");
+			expect(updateBody).not.toHaveProperty("taskAnalyst");
+			expect(page.querySelector(`input[aria-label="${developer.label}"]`)).toBeNull();
+			expect(page.textContent).toContain("Developer B");
+
+			await pushRoute("/tasks");
+			expect(taskPageOf(container)).toBeNull();
+			await pushRoute(taskUrl, [expectFetch("reopened task", detailUrl)]);
+			const reopenedPage = taskPageOf(container) as HTMLElement;
+			await click(findButton(reopenedPage, "Edit"));
+			const savedRoles = { ...roles, taskDeveloper: "Developer B", taskTester: "" };
+			for (const { field, label } of TASK_ROLE_FIELDS) {
+				expect(findTextInput(reopenedPage, label).value).toBe(savedRoles[field]);
+			}
+		} finally {
+			tasks.splice(tasks.indexOf(task), 1);
+		}
 	});
 
 	it("fetches a graph-linked task exactly once, without a redundant sync refetch", async () => {

@@ -8,11 +8,13 @@ import {
   type Task,
   type TaskComment,
   type TaskDecisionNotice,
+  type TaskRoles,
 } from "../../types";
 import { evaluateTaskGoverningDecisions, normalizeDecisionReferenceInput } from "../../core/record-links";
 import { type TaskDetail, taskDependencyGraph, taskReadiness } from "../../core/task-detail";
 import { getTaskCapabilities, isDraftTaskRecord } from "../../core/task-lifecycle";
 import { decisionIdKey } from "../../utils/decision-id";
+import { TASK_ROLE_FIELDS } from "../../utils/task-roles.ts";
 import Modal, { isExpandedCombobox } from "./Modal";
 import { ApiError, type TaskUpdateRequest, NetworkError, readDemotionFailureCause, readMovedFailureState } from "../lib/api";
 import { useTheme } from "../contexts/ThemeContext";
@@ -77,6 +79,8 @@ interface Props {
 }
 
 type Mode = "preview" | "edit" | "create";
+type TaskRoleField = keyof TaskRoles;
+type TaskRoleValues = Record<TaskRoleField, string>;
 
 type TaskUpdatePayload = TaskUpdateRequest & {
   definitionOfDoneAdd?: string[];
@@ -101,6 +105,7 @@ type TaskDetailsFormState = {
   definitionOfDone: AcceptanceCriterion[];
   status: string;
   assignee: string[];
+  roles: TaskRoleValues;
   labels: string[];
   priority: string;
   taskType: string;
@@ -159,6 +164,9 @@ const preserveDirtyRefreshValue = <T,>(
   isEqual: (first: T, second: T) => boolean = Object.is,
 ): T => (isEqual(current, previous) ? next : current);
 
+const mapRoleValues = (valueFor: (field: TaskRoleField) => string): TaskRoleValues =>
+  Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, valueFor(field)])) as TaskRoleValues;
+
 const buildTaskDetailsFormState = ({
   task,
   isCreateMode,
@@ -184,6 +192,7 @@ const buildTaskDetailsFormState = ({
   definitionOfDone: task?.definitionOfDoneItems || (isCreateMode ? defaultDefinitionOfDone : []),
   status: isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")),
   assignee: task?.assignee || createModeAssignee,
+  roles: mapRoleValues((field) => task?.[field] ?? ""),
   labels: task?.labels || [],
   priority: task?.priority || "",
   taskType: task?.type || "",
@@ -282,7 +291,11 @@ export default function TaskDetails({
   const [demoting, setDemoting] = useState(false);
   const [lifecycleMutating, setLifecycleMutating] = useState(false);
   const saveBlocked = isReadOnly || demoting || lifecycleMutating || newVersionAvailable || refreshing || hasPendingUpdates;
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<{ message: string; field?: TaskRoleField } | null>(null);
+  const errorId = useId();
+  const setError = useCallback((message: string | null, field?: TaskRoleField) => {
+    setErrorState(message === null ? null : { message, field });
+  }, []);
 
   // Title field for create mode
   const [title, setTitle] = useState(task?.title || "");
@@ -326,6 +339,7 @@ export default function TaskDetails({
   // Sidebar metadata (inline edit)
   const [status, setStatus] = useState(isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")));
   const [assignee, setAssignee] = useState<string[]>(task?.assignee || createModeAssignee);
+  const [roles, setRoles] = useState(() => mapRoleValues((field) => task?.[field] ?? ""));
   const [labels, setLabels] = useState<string[]>(task?.labels || []);
   const [priority, setPriority] = useState<string>(task?.priority || "");
   const [taskType, setTaskType] = useState<string>(task?.type || "");
@@ -392,6 +406,7 @@ export default function TaskDetails({
     setDefinitionOfDone(next.definitionOfDone);
     setStatus(next.status);
     setAssignee(next.assignee);
+    setRoles(next.roles);
     setLabels(next.labels);
     setPriority(next.priority);
     setTaskType(next.taskType);
@@ -405,7 +420,7 @@ export default function TaskDetails({
     formRevisionRef.current = revision;
     setNewVersionAvailable(false);
     setError(null);
-  }, []);
+  }, [setError]);
 
   const persistTaskUpdates = async (updates: TaskUpdatePayload): Promise<Task> => {
     if (!task) throw new Error("No task is open for editing.");
@@ -441,6 +456,12 @@ export default function TaskDetails({
   };
 
   const baseline = formBaselineRef.current;
+  const roleUpdates: TaskRoles = {};
+  for (const { field } of TASK_ROLE_FIELDS) {
+    const value = roles[field].trim();
+    if (value !== (baseline?.roles[field].trim() ?? "")) roleUpdates[field] = value || null;
+  }
+  const hasRoleChanges = Object.keys(roleUpdates).length > 0;
 
   const isDirty = useMemo(() => {
     if (!baseline) return false;
@@ -451,10 +472,11 @@ export default function TaskDetails({
       notes !== baseline.notes ||
       finalSummary !== baseline.finalSummary ||
       dueDate !== baseline.dueDate ||
+      hasRoleChanges ||
       JSON.stringify(criteria) !== JSON.stringify(baseline.criteria) ||
       JSON.stringify(definitionOfDone) !== JSON.stringify(baseline.definitionOfDone)
     );
-  }, [title, description, plan, notes, finalSummary, dueDate, criteria, definitionOfDone, baseline]);
+  }, [title, description, plan, notes, finalSummary, dueDate, hasRoleChanges, criteria, definitionOfDone, baseline]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -565,6 +587,9 @@ export default function TaskDetails({
       setAssignee((current) =>
         preserveDirtyRefreshValue(current, previousFormState.assignee, nextFormState.assignee, areJsonEqual),
       );
+      setRoles((current) => mapRoleValues((field) =>
+        preserveDirtyRefreshValue(current[field], previousFormState.roles[field], nextFormState.roles[field]),
+      ));
       setLabels((current) =>
         preserveDirtyRefreshValue(current, previousFormState.labels, nextFormState.labels, areJsonEqual),
       );
@@ -604,7 +629,7 @@ export default function TaskDetails({
     setCommentBody("");
     setCommentAuthor("");
     setMode(isCreateMode ? "create" : "preview");
-  }, [task, isCreateMode, isDraftMode, availableStatuses, defaultDefinitionOfDone, createModeAssignee]);
+  }, [task, isCreateMode, isDraftMode, availableStatuses, defaultDefinitionOfDone, createModeAssignee, resetForm, setError]);
 
   const refreshAfterCommentChange = useCallback(() => {
     if (!commentsChanged) return;
@@ -836,6 +861,7 @@ export default function TaskDetails({
     // Nothing was edited: leave edit mode without a request, because the file already holds every field. Properties
     // and comments changed in edit mode were written when they changed.
     if (!isCreateMode && !isDirty) {
+      if (baseline) setRoles(baseline.roles);
       modeRef.current = "preview";
       setMode("preview");
       refreshAfterCommentChange();
@@ -870,6 +896,7 @@ export default function TaskDetails({
         // without a default has nothing to remove, so there a blank field still omits the
         // field. On edit an explicit empty list clears the assignees.
         ...(isCreateMode && assignee.length === 0 && createModeAssignee.length === 0 ? {} : { assignee }),
+        ...roleUpdates,
         labels,
         priority: priority === "" ? undefined : priority,
         dependencies,
@@ -925,7 +952,11 @@ export default function TaskDetails({
         errorMessage = err;
       }
 
-      setError(errorMessage);
+      const data = err instanceof ApiError && err.status === 400 ? err.data : undefined;
+      const roleField = typeof data === "object" && data !== null && "field" in data
+        ? TASK_ROLE_FIELDS.find(({ field }) => field === data.field)?.field
+        : undefined;
+      setError(errorMessage, roleField);
     } finally {
       if (isCurrent()) {
         saveInFlightRef.current = false;
@@ -1627,8 +1658,35 @@ export default function TaskDetails({
   const showMilestoneInline = !isCompactPanelPreview || Boolean(milestoneSelectionValue);
   const showParentInline = !isCompactPanelPreview || Boolean(task?.parentTaskId);
   const showDependenciesInline = !isCompactPanelPreview || dependencies.length > 0 || Boolean(shownReadiness && !shownReadiness.isReady);
+  const roleRows = TASK_ROLE_FIELDS.map(({ field, label }) => ({
+    inline: !isCompactPanelPreview || Boolean(roles[field]),
+    row: (
+      <PropertyRow key={field} label={label}>
+        {isEditing && !isReadOnly ? (
+          <input
+            name={field}
+            type="text"
+            aria-label={label}
+            aria-invalid={error?.field === field || undefined}
+            aria-describedby={error?.field === field ? errorId : undefined}
+            value={roles[field]}
+            disabled={saving || refreshing}
+            onChange={(event) => {
+              const value = event.target.value;
+              setRoles((current) => ({ ...current, [field]: value }));
+              if (error?.field === field) setError(null);
+            }}
+            className="property-field border-line! text-sm text-ink"
+          />
+        ) : (
+          <PropertyText value={roles[field]} />
+        )}
+      </PropertyRow>
+    ),
+  }));
   const hasCollapsedOptionalProps =
-    isCompactPanelPreview && (!showTypeInline || !showMilestoneInline || !showParentInline || !showDependenciesInline);
+    isCompactPanelPreview && (!showTypeInline || !showMilestoneInline || !showParentInline || !showDependenciesInline ||
+      roleRows.some(({ inline }) => !inline));
 
   const properties = (
     <TaskPanel title={t("common.properties")} plain={presentation === "panel"}>
@@ -1688,6 +1746,8 @@ export default function TaskDetails({
               <PropertyText value={assignee.join(", ")} mono />
             )}
           </PropertyRow>
+
+          {roleRows.filter(({ inline }) => inline).map(({ row }) => row)}
 
           {showTypeInline && typeRow}
 
@@ -1763,6 +1823,7 @@ export default function TaskDetails({
                 {!showMilestoneInline && milestoneRow}
                 {!showParentInline && parentRow}
                 {!showDependenciesInline && dependenciesRow}
+                {roleRows.filter(({ inline }) => !inline).map(({ row }) => row)}
               </dl>
             </details>
           )}
@@ -1879,7 +1940,7 @@ export default function TaskDetails({
         disableEscapeClose
         actions={<div className="flex flex-nowrap items-center justify-end gap-2">{editActions}</div>}
       >
-        {error && <p role="alert" className="mb-3 text-sm text-blocked">{error}</p>}
+        {error && <p id={errorId} role="alert" className="mb-3 text-sm text-blocked">{error.message}</p>}
         <TaskColumns main={sections} properties={properties} files={fileLists} />
       </Modal>
     );
@@ -1917,7 +1978,7 @@ export default function TaskDetails({
 
   const notices = (
     <>
-      {error && <p role="alert" className="text-sm text-blocked">{error}</p>}
+      {error && <p id={errorId} role="alert" className="text-sm text-blocked">{error.message}</p>}
       {governingDecisionEvaluation.decisionNotices.map((notice) => {
         const successorId = notice.activeSuccessorId ?? notice.supersededBy;
         const message =

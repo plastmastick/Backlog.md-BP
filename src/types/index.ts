@@ -60,7 +60,14 @@ export interface TaskCommentInput {
 	createdDate?: string;
 }
 
-export interface Task {
+export interface TaskRoles {
+	taskAuthor?: string | null;
+	taskAnalyst?: string | null;
+	taskDeveloper?: string | null;
+	taskTester?: string | null;
+}
+
+export interface Task extends TaskRoles {
 	id: string;
 	title: string;
 	status: TaskStatus;
@@ -141,7 +148,7 @@ export function isReadOnlyTask(task: Task): boolean {
 	return !isWorkingCopyTask(task) || Boolean(task.branch) || task.source === "archived";
 }
 
-export interface TaskCreateInput {
+export interface TaskCreateInput extends TaskRoles {
 	title: string;
 	dueDate?: string;
 	description?: string;
@@ -167,7 +174,7 @@ export interface TaskCreateInput {
 	rawContent?: string;
 }
 
-export interface TaskUpdateInput {
+export interface TaskUpdateInput extends TaskRoles {
 	expectedRevision?: string;
 	title?: string;
 	dueDate?: string | null;
