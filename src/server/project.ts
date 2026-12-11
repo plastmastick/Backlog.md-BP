@@ -25,6 +25,7 @@ import { formatValidStatuses, getCanonicalStatuses, getValidStatuses } from "../
 import { isValidTaskId } from "../utils/task-id.ts";
 import { isAmbiguousTaskIdError, LOCAL_TASK_LOOKUP_HINT, taskNotFoundMessage } from "../utils/task-path.ts";
 import { TaskChangedError } from "../utils/task-revision.ts";
+import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { openInEditor, projectFileErrorResponse, readMovedState } from "./record-responses.ts";
 import { BrowserRecords } from "./record-routes.ts";
 
@@ -49,6 +50,10 @@ const WEB_TASK_LOOKUP_HINT =
 
 function formatErrorForWeb(message: string): string {
 	return message.replace(LOCAL_TASK_LOOKUP_HINT, WEB_TASK_LOOKUP_HINT);
+}
+
+function withTaskRoles<T extends Task>(task: T): T {
+	return { ...task, ...Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, task[field] ?? null])) };
 }
 
 function collectDelimitedSearchParams(url: URL, names: string[]): string[] {
@@ -543,7 +548,7 @@ export class BrowserProject {
 			refreshCrossBranch,
 		});
 
-		return Response.json(tasks);
+		return Response.json(tasks.map(withTaskRoles));
 	}
 
 	private async handleSearch(req: Request): Promise<Response> {
@@ -628,8 +633,11 @@ export class BrowserProject {
 			}
 
 			const { task: createdTask } = await this.core.createTaskFromInput(createInput);
-			return Response.json(createdTask, { status: 201 });
+			return Response.json(withTaskRoles(createdTask), { status: 201 });
 		} catch (error) {
+			if (error instanceof InvalidTaskRoleError) {
+				return Response.json({ error: error.message, field: error.field }, { status: 400 });
+			}
 			if (isCreateLockError(error)) {
 				const message = error instanceof Error ? error.message : "Failed to create task";
 				return Response.json({ error: message }, { status: 409 });
@@ -684,9 +692,11 @@ export class BrowserProject {
 		const resolved = await this.resolveDetailTask(taskId);
 		if (resolved instanceof Response) return resolved;
 		await this.ensureServicesReady();
-		return Response.json(
-			await loadTaskDetail(this.core, resolved.task, { includeCrossBranch: true, isDraft: resolved.isDraft }),
-		);
+		const detail = await loadTaskDetail(this.core, resolved.task, {
+			includeCrossBranch: true,
+			isDraft: resolved.isDraft,
+		});
+		return Response.json(withTaskRoles(detail));
 	}
 
 	private async handleUpdateTask(req: Request, taskId: string): Promise<Response> {
@@ -705,10 +715,13 @@ export class BrowserProject {
 			const updatedTask = isDraftId(taskId)
 				? (await this.core.editTaskOrDraft(taskId, updateInput)).task
 				: await this.core.updateTaskFromInput(taskId, updateInput);
-			return Response.json(updatedTask);
+			return Response.json(withTaskRoles(updatedTask));
 		} catch (error) {
 			if (error instanceof TaskChangedError) {
 				return Response.json({ error: error.message, code: "TASK_CHANGED" }, { status: 409 });
+			}
+			if (error instanceof InvalidTaskRoleError) {
+				return Response.json({ error: error.message, field: error.field }, { status: 400 });
 			}
 			const message = formatErrorForWeb(error instanceof Error ? error.message : "Failed to update task");
 			// Editing a task into the Draft status demotes it, so the same "already moved" report the
