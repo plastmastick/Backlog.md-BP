@@ -25,7 +25,9 @@ const SortIcon = ({ path }: { path: string }) => (
 );
 
 interface TaskColumnProps {
-  title: string;
+  hidden?: boolean;
+  status: string;
+  stageFilter?: { title: string; selected: boolean; onSelect: () => void };
   /** The configured statuses in workflow order, for the status mark of the column. */
   statuses: string[];
   tasks: Task[];
@@ -94,7 +96,9 @@ const sortByDueDate = (tasks: Task[]): Task[] => {
 };
 
 const TaskColumn: React.FC<TaskColumnProps> = ({
-  title,
+  hidden,
+  status,
+  stageFilter,
   statuses,
   tasks,
   onOpenTask,
@@ -125,6 +129,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
   const [dropPosition, setDropPosition] = React.useState<{ index: number; position: 'before' | 'after' | 'self' } | null>(null);
   const headingId = React.useId();
+  const title = stageFilter?.title ?? status;
   const canDropTask = Boolean(onTaskReorder || onBatchMove);
   const canReorderColumn = Boolean(onTaskReorder) && tasks.length > 1 && tasks.every(task => !task.branch);
 
@@ -140,7 +145,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     if (hasChanged && leadTaskId) {
       onTaskReorder({
         taskId: leadTaskId,
-        targetStatus: title,
+        targetStatus: status,
         orderedTaskIds,
         ...(targetMilestone !== undefined ? { targetMilestone } : {}),
       });
@@ -168,12 +173,14 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     const sourceStatus = e.dataTransfer.getData('text/status');
     
     if (!droppedTaskId) return;
+    // The source may unmount on a confirmed move before its native dragend arrives.
+    onDragEnd?.();
 
     // Dragging one card of a selection moves the whole selection, so the drop skips reordering.
     // The lane travels with the column exactly as it does for a single-card drop below, so a batch
     // dropped into a milestone lane lands in that milestone too.
     if (onBatchMove && selectedTaskIds && selectedTaskIds.length > 1 && selectedTaskIds.includes(droppedTaskId)) {
-      onBatchMove(title, targetMilestone);
+      onBatchMove(status, targetMilestone);
       return;
     }
 
@@ -202,7 +209,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     const orderedTaskIds = columnWithoutDropped.map((task) => task.id);
     orderedTaskIds.splice(insertIndex, 0, droppedTaskId);
 
-    const isSameColumn = sourceStatus === title;
+    const isSameColumn = sourceStatus === status;
     const isOrderUnchanged =
       isSameColumn &&
       orderedTaskIds.length === tasks.length &&
@@ -214,7 +221,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
     onTaskReorder({
       taskId: droppedTaskId,
-      targetStatus: title,
+      targetStatus: status,
       orderedTaskIds,
       ...(targetMilestone !== undefined ? { targetMilestone } : {}),
     });
@@ -265,7 +272,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
   const startTaskDrag = (taskId: string) => {
     setDraggedTaskId(taskId);
-    onDragStart?.({ status: title, laneId: laneId ?? null });
+    onDragStart?.({ status, laneId: laneId ?? null });
   };
 
   const finishTaskDrag = () => {
@@ -297,12 +304,13 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     };
   };
 
-  const isDropTarget = isDragOver && (dragSourceStatus !== title || (dragSourceLane ?? null) !== (laneId ?? null));
+  const isDropTarget = isDragOver && (dragSourceStatus !== status || (dragSourceLane ?? null) !== (laneId ?? null));
 
   return (
     <div
       role="group"
       aria-labelledby={headingId}
+      hidden={hidden}
       className={`flex min-h-24 min-w-0 flex-col gap-2 rounded-panel border p-2 transition-colors duration-200 ${
         isDropTarget
           ? 'border-accent-strong bg-hover'
@@ -310,9 +318,20 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
       }`}
       {...dropEvents}
     >
-      <div className="relative flex h-8 items-center gap-1.5 px-1">
-        <StatusMark status={title} statuses={statuses} decorative />
-        <h3 id={headingId} className="min-w-0 text-[13px] font-semibold text-ink wrap-anywhere">{title}</h3>
+      <div className={`relative flex ${stageFilter ? 'min-h-8' : 'h-8'} items-center gap-1.5 px-1`}>
+        <StatusMark status={status} statuses={statuses} decorative />
+        <h3 id={headingId} className="min-w-0 text-[13px] font-semibold text-ink wrap-anywhere">
+          {stageFilter ? (
+            <button
+              type="button"
+              aria-pressed={stageFilter.selected}
+              onClick={stageFilter.onSelect}
+              className="rounded-control px-1 py-0.5 text-left hover:bg-hover focus-ring aria-pressed:bg-surface aria-pressed:text-accent-text"
+            >
+              {title}
+            </button>
+          ) : title}
+        </h3>
         <span className="rounded-chip border border-line-soft bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-ink-3">
           {tasks.length}
         </span>
@@ -386,7 +405,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
               onSelect={taskSelectionHandler(task.id, index)}
               onDragStart={canDropTask ? () => startTaskDrag(task.id) : undefined}
               onDragEnd={canDropTask ? finishTaskDrag : undefined}
-              status={title}
+              status={status}
               laneId={laneId}
               priorities={priorityOrder}
               dateFormat={dateFormat}
@@ -400,7 +419,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
         ))}
 
         {/* Drop zone indicator - only show in different columns */}
-        {isDragOver && dragSourceStatus !== title && (
+        {isDragOver && dragSourceStatus !== status && (
           <div className="rounded-control border-2 border-dashed border-accent-strong p-4 text-center text-sm font-medium text-accent-text transition-colors duration-200">
             {t('board.dropHereToChangeStatus')}
           </div>
@@ -408,7 +427,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
         {isEmpty && !isDragOver && !isQuickAdding && (
           <div className="py-2 text-center text-xs text-ink-3 transition-colors duration-200">
-            {dragSourceStatus && dragSourceStatus !== title
+            {dragSourceStatus && dragSourceStatus !== status
               ? t('board.dropToMove')
               : t('board.emptyColumn')}
           </div>
@@ -417,11 +436,11 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
       {onQuickCreateTask && (
         <ColumnQuickAdd
-          status={title}
+          columnTitle={title}
           isOpen={isQuickAdding}
           onOpen={() => setIsQuickAdding(true)}
           onClose={() => setIsQuickAdding(false)}
-          onSubmit={(draftTitle) => onQuickCreateTask(title, draftTitle, targetMilestone)}
+          onSubmit={(draftTitle) => onQuickCreateTask(status, draftTitle, targetMilestone)}
         />
       )}
     </div>

@@ -257,18 +257,29 @@ describe("BacklogServer loopback binding", () => {
 		const filesystem = new FileSystem(TEST_DIR);
 		const original = await filesystem.loadConfig();
 		if (!original) throw new Error("Missing fixture config");
+		const boardStatusGroups = [
+			{
+				title: "Work",
+				stages: [
+					{ status: "To Do", title: "Queue" },
+					{ status: "In Progress", title: "Active" },
+				],
+			},
+		];
 		await filesystem.saveConfig({
 			...original,
 			browserHostname: "127.0.0.1",
 			defaultEditor: "vim",
 			onStatusChange: "echo safe",
 			definitionOfDone: ["old item"],
+			boardStatusGroups,
 		});
 		server = new BacklogServer(TEST_DIR);
 		const port = await unusedLoopbackPort();
 		await server.start(port, false);
 		const url = `http://127.0.0.1:${port}/api/config`;
 		const config = await (await fetch(url)).json();
+		expect(config.boardStatusGroups).toEqual(boardStatusGroups);
 		await new FileSystem(TEST_DIR).saveConfig({ ...config, onStatusChange: "echo newer safe" });
 		const save = await fetch(url, {
 			method: "PUT",
@@ -287,6 +298,8 @@ describe("BacklogServer loopback binding", () => {
 				defaultEditor: "sh",
 				onStatusChange: "echo unsafe",
 				statuses: [],
+				boardStatusGroups: [],
+				board_status_groups: [],
 			}),
 		});
 		expect(save.status).toBe(200);
@@ -302,6 +315,7 @@ describe("BacklogServer loopback binding", () => {
 		expect(stored?.defaultEditor).toBe("vim");
 		expect(stored?.onStatusChange).toBe("echo newer safe");
 		expect(stored?.statuses).toEqual(original.statuses);
+		expect(stored?.boardStatusGroups).toEqual(boardStatusGroups);
 		expect(internals(server).server?.hostname).toBe("127.0.0.1");
 		const invalid = await fetch(url, {
 			method: "PUT",
@@ -310,6 +324,40 @@ describe("BacklogServer loopback binding", () => {
 		});
 		expect(invalid.status).toBe(400);
 		expect((await new FileSystem(TEST_DIR).loadConfig())?.projectName).toBe("Updated project");
+	});
+
+	it("serves workflow statuses but no groups when a manual layout references an unknown status", async () => {
+		const filesystem = new FileSystem(TEST_DIR);
+		const path = filesystem.configFilePath;
+		const invalid = `${await Bun.file(path).text()}
+board_status_groups:
+  - title: Work
+    stages:
+      - status: To Do
+        title: Queue
+      - status: Not Configured
+        title: Active
+`;
+		await Bun.write(path, invalid);
+		server = new BacklogServer(TEST_DIR);
+		const port = await unusedLoopbackPort();
+		await server.start(port, false);
+		const base = `http://127.0.0.1:${port}`;
+		const config = await fetch(`${base}/api/config`);
+		expect(config.status).toBe(200);
+		expect(await config.json()).not.toHaveProperty("boardStatusGroups");
+		const statuses = await fetch(`${base}/api/statuses`);
+		expect(statuses.status).toBe(200);
+		expect(await statuses.json()).toEqual(["To Do", "In Progress", "Done"]);
+		expect(await Bun.file(path).text()).toBe(invalid);
+		const save = await fetch(`${base}/api/config`, {
+			method: "PUT",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ hideEmptyColumns: true }),
+		});
+		expect(save.status).toBe(200);
+		expect((await filesystem.loadConfig())?.hideEmptyColumns).toBe(true);
+		expect(await Bun.file(path).text()).toContain("- status: Not Configured");
 	});
 
 	it("rejects settings values that could add another config field", async () => {

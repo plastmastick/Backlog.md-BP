@@ -1,13 +1,13 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { JSDOM } from "jsdom";
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import type { Milestone, Task } from "../types/index.ts";
+import type { BoardStatusGroup, Milestone, Task } from "../types/index.ts";
 import Board from "../web/components/Board.tsx";
 import { apiClient, type MoveTasksPayload } from "../web/lib/api.ts";
 import { createUnfilteredNesting } from "../web/lib/task-nesting.ts";
-import { selectComboboxOption } from "./react-dom-input.ts";
+import { selectComboboxOption, setNativeInputValue } from "./react-dom-input.ts";
 
 const STATUSES = ["To Do", "In Progress", "Done"];
 
@@ -41,18 +41,13 @@ const setupDom = () => {
 	globalThis.window = dom.window as unknown as Window & typeof globalThis;
 	globalThis.document = dom.window.document as unknown as Document;
 	globalThis.navigator = dom.window.navigator as unknown as Navigator;
+	// See react-dom-input.ts for React's input polyfill when running an isolated test.
+	Object.assign(dom.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
 };
 
-const renderBoard = (
-	onOpenTask: (task: Task) => void = () => {},
-	extra: {
-		onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
-		onRefreshData?: () => Promise<void>;
-		tasks?: Task[];
-		/** What the page's filters keep; every task when absent. */
-		visibleTasks?: Task[];
-	} = {},
-): HTMLElement => {
+type BoardTestOptions = Partial<Omit<ComponentProps<typeof Board>, "onOpenTask" | "nesting">>;
+
+const renderBoard = (onOpenTask: (task: Task) => void = () => {}, extra: BoardTestOptions = {}): HTMLElement => {
 	setupDom();
 	const container = document.getElementById("root");
 	expect(container).toBeTruthy();
@@ -62,16 +57,7 @@ const renderBoard = (
 };
 
 /** Render again on the live root, the way the app re-renders when a filter changes. */
-const rerenderBoard = (
-	onOpenTask: (task: Task) => void = () => {},
-	extra: {
-		onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
-		onRefreshData?: () => Promise<void>;
-		tasks?: Task[];
-		/** What the page's filters keep; every task when absent. */
-		visibleTasks?: Task[];
-	} = {},
-) => {
+const rerenderBoard = (onOpenTask: (task: Task) => void = () => {}, extra: BoardTestOptions = {}) => {
 	act(() => {
 		activeRoot?.render(
 			<MemoryRouter initialEntries={["/board"]}>
@@ -85,8 +71,7 @@ const rerenderBoard = (
 					milestoneEntities={[]}
 					archivedMilestones={[]}
 					laneMode="none"
-					onTasksUpdated={extra.onTasksUpdated}
-					onRefreshData={extra.onRefreshData}
+					{...extra}
 				/>
 			</MemoryRouter>,
 		);
@@ -96,30 +81,8 @@ const rerenderBoard = (
 // A lane with no tasks is hidden, so the milestone lane needs a card of its own to exist at all.
 const MILESTONE_TASKS = [TASKS[0], TASKS[1], { ...TASKS[2], milestone: MILESTONE.title }] as Task[];
 
-const renderMilestoneBoard = (tasks: Task[] = MILESTONE_TASKS): HTMLElement => {
-	setupDom();
-	const container = document.getElementById("root");
-	expect(container).toBeTruthy();
-	activeRoot = createRoot(container as HTMLElement);
-	act(() => {
-		activeRoot?.render(
-			<MemoryRouter initialEntries={["/board"]}>
-				<Board
-					onOpenTask={() => {}}
-					tasks={tasks}
-					visibleTasks={tasks}
-					nesting={createUnfilteredNesting(tasks)}
-					statuses={STATUSES}
-					isLoading={false}
-					milestoneEntities={[MILESTONE]}
-					archivedMilestones={[]}
-					laneMode="milestone"
-				/>
-			</MemoryRouter>,
-		);
-	});
-	return container as HTMLElement;
-};
+const renderMilestoneBoard = (tasks: Task[] = MILESTONE_TASKS): HTMLElement =>
+	renderBoard(() => {}, { tasks, milestoneEntities: [MILESTONE], laneMode: "milestone" });
 
 const getCard = (container: HTMLElement, taskId: string): HTMLElement => {
 	const card = Array.from(container.querySelectorAll('[draggable="true"]')).find((element) =>
@@ -860,6 +823,225 @@ describe("Web board batch move", () => {
 			expect(container.textContent).toContain("Could not move 1 of 2 tasks");
 		} finally {
 			apiClient.moveTasks = originalMoveTasks;
+		}
+	});
+});
+
+describe("Web board status groups", () => {
+	const drafting: BoardStatusGroup = {
+		title: "Drafting",
+		stages: [
+			{ status: "Writing", title: "First draft" },
+			{ status: "Editing", title: "Copy edit" },
+		],
+	};
+	const approval: BoardStatusGroup = {
+		title: "Approval",
+		stages: [
+			{ status: "Review", title: "Peer check" },
+			{ status: "Sign-off", title: "Final check" },
+		],
+	};
+	// Nonadjacent statuses; Drafting is placed at Editing, but Writing is displayed first inside it.
+	const statuses = ["Queue", "Editing", "Review", "Writing", "Sign-off", "Published"];
+	const tasks = statuses.map((status, index) => ({ ...buildTask(`SAMPLE-${index + 1}`, 1000), status }));
+	const board = { statuses, tasks, boardStatusGroups: [approval, drafting] };
+	const getGroup = (scope: HTMLElement, label: string) => {
+		const group = Array.from(scope.querySelectorAll<HTMLElement>('[role="group"][aria-label]')).find(
+			(node) => node.getAttribute("aria-label") === label,
+		);
+		if (!group) throw new Error(`Missing group ${label}`);
+		return group;
+	};
+	const toggleStage = (scope: HTMLElement, label: string) => act(() => findButton(scope, label).click());
+	const headings = (scope: HTMLElement) => Array.from(scope.querySelectorAll("h3"), (heading) => heading.textContent);
+
+	it("places groups by workflow order, leaves ordinary columns flat, and does not duplicate cards", () => {
+		const container = renderBoard(() => {}, { statuses, tasks });
+		expect(headings(container)).toEqual(statuses);
+
+		rerenderBoard(() => {}, board);
+		expect(headings(container)).toEqual([
+			"Queue", "Drafting", "First draft", "Copy edit", "Approval", "Peer check", "Final check", "Published",
+		]);
+		expect(getColumn(container, "First draft").contains(getCard(container, "SAMPLE-4"))).toBe(true);
+		expect(getColumn(container, "Copy edit").contains(getCard(container, "SAMPLE-2"))).toBe(true);
+		expect(getColumn(container, "Queue").contains(getCard(container, "SAMPLE-1"))).toBe(true);
+		expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(tasks.length);
+
+		rerenderBoard(() => {}, { ...board, boardStatusGroups: [] });
+		expect(headings(container)).toEqual(statuses);
+	});
+
+	it("clears a removed focused stage without clearing focus in other groups", () => {
+		const container = renderBoard(() => {}, board);
+		toggleStage(getGroup(container, drafting.title), "First draft");
+		toggleStage(getGroup(container, approval.title), "Final check");
+		const revised = { ...drafting, stages: [{ status: "Queue", title: "Intake" }, drafting.stages[1]!] };
+		rerenderBoard(() => {}, { ...board, boardStatusGroups: [revised, approval] });
+		expect(headings(getGroup(container, drafting.title))).toEqual(["Drafting", "Intake", "Copy edit"]);
+		expect(headings(getGroup(container, approval.title))).toEqual(["Approval", "Final check"]);
+		rerenderBoard(() => {}, board);
+		expect(headings(getGroup(container, drafting.title))).toEqual(["Drafting", "First draft", "Copy edit"]);
+	});
+
+	it("isolates focus by group and lane, leaves counts and requests unchanged, and resets on remount", () => {
+		const fetch = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Changing focus must not send requests"));
+		try {
+			const releaseTasks = tasks.map((task, index) => ({ ...task, id: `RELEASE-${index + 1}`, milestone: MILESTONE.id }));
+			const options: BoardTestOptions = {
+				...board,
+				laneMode: "milestone",
+				milestoneEntities: [MILESTONE],
+				tasks: [...tasks, ...releaseTasks],
+			// A global filter removed the release lane's Writing card, but not the ordinary lane's.
+			visibleTasks: [...tasks, ...releaseTasks.filter((task) => task.status !== "Writing")],
+			};
+			const container = renderBoard(() => {}, options);
+			const mainLane = getGroup(container, "No milestone");
+			const releaseLane = getGroup(container, MILESTONE.title);
+			const mainDrafting = getGroup(mainLane, drafting.title);
+			const mainApproval = getGroup(mainLane, approval.title);
+			const releaseDrafting = getGroup(releaseLane, drafting.title);
+			const untouchedQueue = getColumn(mainLane, "Queue").textContent;
+
+			toggleStage(mainDrafting, "First draft");
+			toggleStage(mainApproval, "Final check");
+			expect(headings(mainDrafting)).toEqual(["Drafting", "First draft"]);
+			expect(headings(mainApproval)).toEqual(["Approval", "Final check"]);
+			expect(headings(releaseDrafting)).toEqual(["Drafting", "First draft", "Copy edit"]);
+			expect(getColumn(releaseDrafting, "First draft").querySelector('[draggable="true"]')).toBeNull();
+			const untouchedApproval = mainApproval.textContent;
+			toggleStage(mainDrafting, "Drafting");
+			expect(headings(mainDrafting)).toEqual(["Drafting", "First draft", "Copy edit"]);
+			expect(mainApproval.textContent).toBe(untouchedApproval);
+			expect(getColumn(mainLane, "Queue").textContent).toBe(untouchedQueue);
+
+			act(() => activeRoot?.unmount());
+			activeRoot = createRoot(container);
+			rerenderBoard(() => {}, options);
+			expect(headings(getGroup(getGroup(container, "No milestone"), approval.title))).toEqual([
+				"Approval", "Peer check", "Final check",
+			]);
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it("writes only on a real drop target and uses the child's status from body to header", async () => {
+		const source = tasks[0]!;
+		const reorder = spyOn(apiClient, "reorderTask").mockImplementation(async ({ targetStatus }) => {
+			const task = { ...source, status: targetStatus };
+			return { success: true, task, changedTasks: [task] };
+		});
+		try {
+			const options = {
+				...board,
+				tasks: [source, tasks[3]!],
+				onTasksUpdated: ([moved]: Task[]) => rerenderBoard(() => {}, { ...options, tasks: [moved!, tasks[3]!] }),
+			};
+			const container = renderBoard(() => {}, options);
+			const group = getGroup(container, drafting.title);
+			const parentButton = findButton(group, drafting.title);
+			const drop = (target: HTMLElement, status: string) =>
+				act(async () => dispatchDrop(target, { "text/plain": source.id, "text/status": status }));
+			for (const target of [parentButton, parentButton.parentElement!, group.lastElementChild as HTMLElement, container]) {
+				await drop(target, "Queue");
+			}
+			expect(reorder).not.toHaveBeenCalled();
+
+			const edit = getColumn(group, "Copy edit");
+			await drop(edit, "Queue");
+			expect(reorder).toHaveBeenNthCalledWith(1, {
+				taskId: source.id, targetStatus: "Editing", orderedTaskIds: [source.id],
+			});
+			expect(edit.contains(getCard(container, source.id))).toBe(true);
+
+			const draft = getColumn(group, "First draft");
+			await drop(findButton(draft, "First draft"), "Editing");
+			expect(reorder).toHaveBeenNthCalledWith(2, {
+				taskId: source.id, targetStatus: "Writing", orderedTaskIds: ["SAMPLE-4", source.id],
+			});
+			expect(draft.contains(getCard(container, source.id))).toBe(true);
+			expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(2);
+		} finally {
+			reorder.mockRestore();
+		}
+	});
+
+	it("reveals empty groups for drag, but keeps only the focused empty stage until reset", async () => {
+		const source = tasks[3]!;
+		const options = { ...board, tasks: [source], hideEmptyColumns: true };
+		const reorder = spyOn(apiClient, "reorderTask").mockImplementation(async ({ targetStatus }) => {
+			const task = { ...source, status: targetStatus };
+			return { success: true, task, changedTasks: [task] };
+		});
+		const props: BoardTestOptions = {
+			...options,
+			onTasksUpdated: (moved) => rerenderBoard(() => {}, { ...props, tasks: moved }),
+		};
+		try {
+			const container = renderBoard(() => {}, props);
+			const group = getGroup(container, drafting.title);
+			expect(headings(container)).toEqual(["Drafting", "First draft", "Copy edit"]);
+			toggleStage(group, "First draft");
+			const card = getCard(container, source.id);
+			await dispatchDragStart(card);
+			await act(async () => { await Bun.sleep(0); });
+			expect(headings(getGroup(container, approval.title))).toEqual(["Approval", "Peer check", "Final check"]);
+			expect(headings(group)).toEqual(["Drafting", "First draft"]);
+
+			await act(async () => dispatchDrop(getColumn(container, "Published"), {
+				"text/plain": source.id, "text/status": "Writing",
+			}));
+			expect(headings(container)).toEqual(["Drafting", "First draft", "Published"]);
+			expect(getColumn(group, "First draft").querySelector('[draggable="true"]')).toBeNull();
+			toggleStage(group, drafting.title);
+			expect(headings(container)).toEqual(["Published"]);
+		} finally {
+			reorder.mockRestore();
+		}
+	});
+
+	it("drops a hidden card from the next batch but moves the visible cards to the child's real status", async () => {
+		const move = spyOn(apiClient, "moveTasks").mockResolvedValue({ success: true, tasks: [], changedTasks: [], failures: [] });
+		try {
+			const container = renderBoard(() => {}, board);
+			for (const id of ["SAMPLE-4", "SAMPLE-2", "SAMPLE-1"]) await clickCard(getCard(container, id), { ctrlKey: true });
+			toggleStage(getGroup(container, drafting.title), "First draft");
+			expect(selectedCardIds(container)).toEqual(["SAMPLE-1", "SAMPLE-4"]);
+			await act(async () => dispatchDrop(getColumn(container, "Peer check"), {
+				"text/plain": "SAMPLE-4", "text/status": "Writing",
+			}));
+			expect(move).toHaveBeenCalledWith({ taskIds: ["SAMPLE-1", "SAMPLE-4"], targetStatus: "Review" });
+		} finally {
+			move.mockRestore();
+		}
+	});
+
+	it("uses the child's real status for quick-add and column sorting", async () => {
+		const oldest = { ...tasks[3]!, priority: "low" };
+		const highPriority = { ...buildTask("SAMPLE-7", 2000), status: "Writing", priority: "high" };
+		const create = spyOn(apiClient, "createTask").mockResolvedValue(highPriority);
+		const reorder = spyOn(apiClient, "reorderTask").mockResolvedValue({ success: true, task: highPriority, changedTasks: [] });
+		try {
+			const container = renderBoard(() => {}, { ...board, tasks: [oldest, highPriority] });
+			const column = getColumn(container, "First draft");
+			act(() => column.querySelector<HTMLButtonElement>('button[aria-label="Column actions"]')?.click());
+			await act(async () => findButton(column, "Sort by Priority").click());
+			expect(reorder).toHaveBeenCalledWith({
+				taskId: highPriority.id, targetStatus: "Writing", orderedTaskIds: [highPriority.id, oldest.id],
+			});
+
+			await act(async () => findButton(column, "Add task").click());
+			const composer = column.querySelector("textarea")!;
+			await act(async () => setNativeInputValue(composer, "New synthetic card"));
+			await act(async () => composer.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+			expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "New synthetic card", status: "Writing" }));
+		} finally {
+			create.mockRestore();
+			reorder.mockRestore();
 		}
 	});
 });

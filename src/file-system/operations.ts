@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import lockfile from "proper-lockfile";
 import { isMap, isScalar, parseDocument as parseYamlDocument } from "yaml";
 import { DEFAULT_DIRECTORIES, DEFAULT_FILES, DEFAULT_STATUSES, FALLBACK_STATUS } from "../constants/index.ts";
+import { parseBoardStatusGroups } from "../core/config-schema.ts";
 import { findMilestoneRestoreConflict } from "../core/milestone-lifecycle.ts";
 import { attachMutationState } from "../core/mutation-state.ts";
 import { markdownHeader, updateMarkdownFile } from "../markdown/document-file.ts";
@@ -2866,6 +2867,9 @@ ${description || `Milestone: ${title}`}`,
 		if (normalizedConfig.browserHostname !== undefined) {
 			normalizedConfig.browserHostname = normalizeBrowserHostname(normalizedConfig.browserHostname);
 		}
+		if (config.boardStatusGroups !== undefined) {
+			normalizedConfig.boardStatusGroups = parseBoardStatusGroups(config.boardStatusGroups, config.statuses);
+		}
 		let original: string | undefined;
 		try {
 			original = await readFile(configPath, "utf8");
@@ -2937,7 +2941,14 @@ ${description || `Milestone: ${title}`}`,
 		}
 
 		const parseListValue = (key: ConfigListKey) => readConfigListValue(parsedMap, key, this.resolvedConfigPath);
-		config.statuses = parseListValue("statuses");
+		const statuses = parseListValue("statuses") ?? [...DEFAULT_STATUSES];
+		if (parsedMap.has("board_status_groups")) {
+			try {
+				config.boardStatusGroups = parseBoardStatusGroups(parsedMap.get("board_status_groups"), statuses);
+			} catch {
+				// An invalid layout leaves the live board flat; do not change the workflow statuses.
+			}
+		}
 		config.decisionStatuses = parseListValue("decision_statuses");
 		config.labels = parseListValue("labels");
 		config.types = parseListValue("types");
@@ -3005,7 +3016,8 @@ ${description || `Milestone: ${title}`}`,
 			projectName: config.projectName || (config.projects?.length ? basename(this.projectRoot) : ""),
 			defaultAssignee: config.defaultAssignee,
 			defaultReporter: config.defaultReporter,
-			statuses: config.statuses || [...DEFAULT_STATUSES],
+			statuses,
+			boardStatusGroups: config.boardStatusGroups,
 			decisionStatuses: config.decisionStatuses,
 			labels: config.labels || [],
 			types: config.types,
