@@ -19,6 +19,7 @@ import {
 	taskType,
 } from "./commands/help-schema.ts";
 import { registerInstructionsCommand } from "./commands/instructions.ts";
+import { registerReleaseCommands } from "./commands/releases.ts";
 import {
 	resolveSuperprojectDecisionForView,
 	resolveSuperprojectDocumentForView,
@@ -501,6 +502,9 @@ function hasEditFieldFlags(options: Record<string, unknown>): boolean {
 			options.clearMilestone ||
 			options.dueDate !== undefined ||
 			options.clearDueDate ||
+			options.jiraKey !== undefined ||
+			options.jiraTitle !== undefined ||
+			options.clearJira ||
 			options.clearLabels ||
 			options.plain ||
 			options.addLabel !== undefined ||
@@ -550,6 +554,8 @@ function hasEditFieldFlags(options: Record<string, unknown>): boolean {
  */
 const PER_TASK_ONLY_EDIT_FLAGS: ReadonlyArray<{ option: string; flag: string }> = [
 	{ option: "title", flag: "--title" },
+	{ option: "jiraKey", flag: "--jira-key" },
+	{ option: "jiraTitle", flag: "--jira-title" },
 	{ option: "description", flag: "--description" },
 	{ option: "desc", flag: "--desc" },
 	{ option: "plan", flag: "--plan" },
@@ -2786,6 +2792,18 @@ async function runEditCommand(target: EditCommandTarget, requestedIds: string[] 
 }
 
 async function performEdit(target: EditCommandTarget, requestedIds: string[] | undefined, options: OptionValues) {
+	const jiraUpdate: Pick<TaskUpdateInput, "jiraKey" | "jiraTitle"> = {};
+	if (options.clearJira) {
+		if (options.jiraKey !== undefined || options.jiraTitle !== undefined) {
+			throw new Error("Cannot combine --clear-jira with --jira-key or --jira-title.");
+		}
+		jiraUpdate.jiraKey = null;
+		jiraUpdate.jiraTitle = null;
+	} else {
+		if (typeof options.jiraKey === "string") jiraUpdate.jiraKey = options.jiraKey;
+		if (typeof options.jiraTitle === "string") jiraUpdate.jiraTitle = options.jiraTitle;
+	}
+
 	// Listing the same task twice is a slip, not a request to edit it twice, so identities that
 	// compare equal collapse to the first spelling the user typed. Canonical identity keeps a bare
 	// number on the default prefix, so "7" cannot swallow an explicit "JIRA-7".
@@ -3241,7 +3259,7 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 	if (taskIds.length === 1) {
 		let updatedTask: Task;
 		try {
-			updatedTask = await target.update(core, existingTask, buildTaskUpdateInput(editArgs));
+			updatedTask = await target.update(core, existingTask, { ...buildTaskUpdateInput(editArgs), ...jiraUpdate });
 		} catch (error) {
 			console.error(formatTaskEditError(error, existingTask.id, target.label.toLowerCase()));
 			process.exitCode = 1;
@@ -3257,7 +3275,7 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 	// rather than repeating a full task body for every ID.
 	for (const task of resolvedTasks) {
 		try {
-			const updated = await target.update(core, task, buildTaskUpdateInput(editArgs));
+			const updated = await target.update(core, task, { ...buildTaskUpdateInput(editArgs), ...jiraUpdate });
 			console.log(`Updated ${target.label.toLowerCase()} ${updated.id}`);
 		} catch (error) {
 			editFailures.push({ taskId: task.id, message: formatTaskEditError(error, task.id, target.label.toLowerCase()) });
@@ -3400,9 +3418,14 @@ const taskEditCommand = addHelpSchema(taskCmd.command("edit [taskIds...]"), {
 		'backlog task edit {{TASK_ID:1}} {{TASK_ID:2}} -s "{{STATUS_ACTIVE}}"',
 	],
 }).description("edit an existing task");
-configureEditCommand(taskEditCommand).action(async (taskIds: string[] | undefined, options) => {
-	await runEditCommand(taskEditTarget, taskIds, options);
-});
+configureEditCommand(taskEditCommand)
+	.optionsGroup("Jira snapshot:")
+	.option("--jira-key <key>", "set Jira key (e.g. DEMO-17; requires --jira-title)")
+	.option("--jira-title <title>", "set single-line Jira title (requires --jira-key)")
+	.option("--clear-jira", "remove both Jira snapshot fields (without --jira-key or --jira-title)")
+	.action(async (taskIds: string[] | undefined, options) => {
+		await runEditCommand(taskEditTarget, taskIds, options);
+	});
 
 // Note: Implementation notes appending is handled via `task edit --append-notes` only.
 
@@ -6068,6 +6091,7 @@ addHelpSchema(
 	},
 );
 
+registerReleaseCommands(program, async () => new Core(await requireProjectRoot()));
 registerWorkspaceCommands(program);
 
 // Completion command group

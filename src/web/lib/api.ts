@@ -49,6 +49,7 @@ import type {
 	TaskStatus,
 	TaskUpdateInput,
 } from "../../types/index.ts";
+import type { Release, ReleaseComponent, ReleaseDetail } from "../../types/release.ts";
 import { findDecisionById } from "../../utils/decision-id.ts";
 import { findDocumentBySelector } from "../../utils/document-id.ts";
 import { isAmbiguousIdError } from "../../utils/entity-id.ts";
@@ -129,6 +130,18 @@ export interface UuidTaskQueueStatus {
 	retryCandidate: string | null;
 	recoveredFiles: { path: string; id: string }[];
 }
+
+export interface ReleaseCreateRequest {
+	project: string;
+	deploymentUrl: string;
+	description: string;
+	plannedDate: string;
+	frontend: ReleaseComponent[];
+	backend: ReleaseComponent[];
+	taskIds: string[];
+}
+
+export type ReleaseGenerationKind = "log" | "checks";
 
 export interface UuidTaskPublicationResult extends Omit<UuidTaskQueueStatus, "busy" | "publicationEnabled"> {
 	published: { uuid: string; id: string }[];
@@ -421,6 +434,39 @@ export class ApiClient {
 		const response = await this.fetchWithRetry(url, options);
 		return response.json();
 	}
+
+	async fetchReleases(): Promise<Release[]> {
+		return this.releaseRequest("/releases");
+	}
+
+	async fetchRelease(id: string): Promise<ReleaseDetail> {
+		return this.releaseRequest(`/releases/${encodeURIComponent(id)}`);
+	}
+
+	async createRelease(release: ReleaseCreateRequest): Promise<Release> {
+		return this.releaseRequest("/releases", release);
+	}
+
+	async addReleaseTasks(id: string, taskIds: string[]): Promise<Release> {
+		return this.releaseRequest(`/releases/${encodeURIComponent(id)}/tasks`, { taskIds });
+	}
+
+	async completeRelease(id: string, date: string): Promise<Release> {
+		return this.releaseRequest(`/releases/${encodeURIComponent(id)}/complete`, { date });
+	}
+
+	async generateRelease(id: string, kind: ReleaseGenerationKind): Promise<{ text: string }> {
+		return this.releaseRequest(`/releases/${encodeURIComponent(id)}/generate`, { kind });
+	}
+
+	private async releaseRequest<T>(path: string, body?: object): Promise<T> {
+		const response = await this.fetchWithoutRetry(
+			`${API_BASE}${path}`,
+			body ? { method: "POST", body: JSON.stringify(body) } : undefined,
+		);
+		return response.json();
+	}
+
 	async fetchTasks(options?: {
 		status?: string;
 		excludeStatus?: string | string[];

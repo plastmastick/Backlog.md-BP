@@ -343,6 +343,10 @@ export function normalizeTaskUpdatePayload(
 	if (!dueDate.ok) return dueDate;
 
 	const updateInput: TaskUpdateInput = {};
+	// Do not coerce or omit invalid supplied values: Core validates the whole pair.
+	for (const field of ["jiraKey", "jiraTitle"] as const) {
+		if (Object.hasOwn(payload, field)) updateInput[field] = payload[field] as TaskUpdateInput[typeof field];
+	}
 	if ("expectedRevision" in payload) {
 		if (typeof payload.expectedRevision !== "string" || !payload.expectedRevision) {
 			return { ok: false, error: "expectedRevision must be a non-empty string." };

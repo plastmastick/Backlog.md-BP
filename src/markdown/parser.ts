@@ -97,6 +97,8 @@ export function parseTask(content: string): Task {
 		revision: getTaskRevision(content),
 		id,
 		title: String(frontmatter.title || ""),
+		...(typeof frontmatter.jira_key === "string" && { jiraKey: frontmatter.jira_key }),
+		...(typeof frontmatter.jira_title === "string" && { jiraTitle: frontmatter.jira_title }),
 		status: String(frontmatter.status || ""),
 		assignee: Array.isArray(frontmatter.assignee)
 			? frontmatter.assignee.map(String)

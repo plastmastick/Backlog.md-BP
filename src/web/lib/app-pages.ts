@@ -13,6 +13,7 @@ export const APP_PAGES = {
 	tasks: { path: "/tasks", label: "Tasks", labelKey: "nav.tasks" as TranslationKey },
 	architecture: { path: "/architecture", label: "Architecture", labelKey: "nav.architecture" as TranslationKey },
 	milestones: { path: "/milestones", label: "Milestones", labelKey: "nav.milestones" as TranslationKey },
+	releases: { path: "/releases", label: "Релизы", labelKey: null },
 	drafts: { path: "/drafts", label: "Drafts", labelKey: "nav.drafts" as TranslationKey },
 	statistics: { path: "/statistics", label: "Statistics", labelKey: "nav.statistics" as TranslationKey },
 	documents: { path: "/documentation", label: "Docs", labelKey: "nav.docs" as TranslationKey },
@@ -25,7 +26,7 @@ export type AppPageEntry = (typeof APP_PAGES)[AppPageKey];
 
 export function localizedAppPage(page: AppPageKey | AppPageEntry, t: TranslateFn): { path: string; label: string } {
 	const entry = typeof page === "string" ? APP_PAGES[page] : page;
-	return { path: entry.path, label: t(entry.labelKey) };
+	return { path: entry.path, label: entry.labelKey ? t(entry.labelKey) : entry.label };
 }
 
 /** The name of the page at `pathname`, or of the page a record at it belongs to, such as a document. */
@@ -35,5 +36,5 @@ export function pageLabelOf(pathname: string, t?: TranslateFn): string | undefin
 		path === "/" ? pathname === "/" : pathname === path || pathname.startsWith(`${path}/`),
 	);
 	if (!match) return undefined;
-	return t ? t(match.labelKey) : match.label;
+	return t && match.labelKey ? t(match.labelKey) : match.label;
 }

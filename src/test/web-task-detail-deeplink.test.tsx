@@ -738,6 +738,65 @@ afterEach(async () => {
 });
 
 describe("task detail routes", () => {
+	it("validates, saves, displays, and clears a published task's Jira snapshot as a pair", async () => {
+		const task: Task = { ...tasks[0]!, id: "BACK-303", title: "Local title", revision: "jira-initial" };
+		const route = `/tasks/${task.id}`;
+		tasks.push(task);
+		try {
+			const container = await renderApp(route);
+			const page = () => taskPageOf(container)!;
+			const button = (label: string) => Array.from(page().querySelectorAll("button")).find(
+				(item) => item.textContent?.trim() === label,
+			)!;
+			const input = (label: string) => page().querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+			const save = async (jiraKey: string | null, jiraTitle: string | null, revision: string) => {
+				const operation = new FetchOperation("Jira snapshot update", [{
+					label: "snapshot",
+					match: (url, init) => url.pathname === `/api/tasks/${task.id}` && init?.method === "PUT",
+					manual: true,
+				}]);
+				await click(button("Save"));
+				expect(JSON.parse(String(operation.calls[0]?.init?.body))).toMatchObject({
+					jiraKey,
+					jiraTitle,
+					expectedRevision: task.revision,
+				});
+				Object.assign(task, { jiraKey, jiraTitle, revision });
+				await act(async () => {
+					operation.respond("snapshot", json(task));
+					await operation.settle("snapshot");
+				});
+				operation.finish();
+			};
+
+			await click(button("Edit"));
+			await setInputValue(input("Ключ Jira"), "DEMO-17");
+			await click(button("Save"));
+			expect(page().querySelector('[role="alert"]')?.textContent).toContain("ключ Jira");
+			expect(input("Ключ Jira").value).toBe("DEMO-17");
+
+			await setInputValue(input("Название Jira"), "Remote issue");
+			controlTimer(4000);
+			await save("DEMO-17", "Remote issue", "jira-saved");
+			expect(input("Ключ Jira")).toBeNull();
+			expect(page().textContent).toContain("DEMO-17");
+			expect(page().textContent).toContain("Remote issue");
+
+			await pushRoute("/tasks");
+			await pushRoute(route, [expectFetch("reopened task", `/api/task/${task.id}`)]);
+			await click(button("Edit"));
+			expect(input("Ключ Jira").value).toBe("DEMO-17");
+			expect(input("Название Jira").value).toBe("Remote issue");
+			await setInputValue(input("Ключ Jira"), " ");
+			await setInputValue(input("Название Jira"), "");
+			await save(null, null, "jira-cleared");
+			expect(page().textContent).not.toContain("DEMO-17");
+			expect(page().textContent).not.toContain("Remote issue");
+		} finally {
+			tasks.pop();
+		}
+	});
+
 	it.each([
 		{ id: "BACK-303", url: "/tasks/BACK-303/role-preview" },
 		{ id: "TASK-11111111-2222-4333-8444-555555555555", url: "/board?task=TASK-11111111-2222-4333-8444-555555555555" },

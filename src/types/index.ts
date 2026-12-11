@@ -70,6 +70,8 @@ export interface TaskRoles {
 export interface Task extends TaskRoles {
 	id: string;
 	title: string;
+	jiraKey?: string | null;
+	jiraTitle?: string | null;
 	status: TaskStatus;
 	assignee: string[];
 	reporter?: string;
@@ -174,7 +176,7 @@ export interface TaskCreateInput extends TaskRoles {
 	rawContent?: string;
 }
 
-export interface TaskUpdateInput extends TaskRoles {
+export interface TaskUpdateInput extends TaskRoles, Pick<Task, "jiraKey" | "jiraTitle"> {
 	expectedRevision?: string;
 	title?: string;
 	dueDate?: string | null;

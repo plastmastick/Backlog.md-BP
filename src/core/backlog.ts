@@ -78,6 +78,7 @@ import {
 import { openInEditor, startEditorWithoutTerminal } from "../utils/editor.ts";
 import { isAmbiguousIdError, RecordRefusedError } from "../utils/entity-id.ts";
 import { findBacklogRoot } from "../utils/find-backlog-root.ts";
+import { normalizeJiraSnapshotUpdate } from "../utils/jira-snapshot.ts";
 import { createMilestoneFilterValueResolver } from "../utils/milestone-filter.ts";
 import {
 	buildGlobPattern,
@@ -154,6 +155,7 @@ import {
 	resolveNextDocumentLabels,
 } from "./record-lifecycle.ts";
 import { computeDecisionBacklinks, computeDocumentBacklinks, normalizeDecisionReferenceList } from "./record-links.ts";
+import { readReleaseTaskIds } from "./releases.ts";
 import {
 	calculateBlockOrdinals,
 	calculateNewOrdinal,
@@ -1693,7 +1695,10 @@ export class Core {
 		return new SearchIndex({ tasks, documents, decisions }).search(options);
 	}
 
-	async loadWorkingCopyTaskIndex(activeTasks?: Task[]): Promise<TaskIdentityIndex> {
+	async loadWorkingCopyTaskIndex(
+		activeTasks?: Task[],
+		options: { includeFilenameClaims?: boolean } = {},
+	): Promise<TaskIdentityIndex> {
 		let suppliedActiveTasks = activeTasks;
 		while (true) {
 			const filesystem = this.fs;
@@ -1707,10 +1712,16 @@ export class Core {
 				suppliedActiveTasks = undefined;
 				continue;
 			}
+			const filenameClaims = options.includeFilenameClaims
+				? await this.loadUnmatchedTaskFilenameClaims(filesystem, config?.prefixes?.task ?? "task", [
+						...localTasks,
+						...archivedTasks,
+					])
+				: [];
 			const index = await this.buildTaskIdentityIndex(
 				localTasks,
 				archivedTasks,
-				[],
+				filenameClaims,
 				config?.statuses ?? [...DEFAULT_STATUSES],
 				config?.taskResolutionStrategy ?? "most_progressed",
 				null,
@@ -2042,35 +2053,52 @@ export class Core {
 	}
 
 	/**
-	 * Task files found by name in this project's tasks folder and archived task folders and, inside
-	 * a Git repository, in the same folders of every other worktree. A file reserves the number in
-	 * its name whatever its frontmatter says, and worktrees share the task ID namespace before their
-	 * files are committed.
+	 * Task filenames and release memberships reserve IDs in this project and its sibling worktrees
+	 * before their files are committed.
 	 */
-	private async loadTaskFileNameEntries(taskPrefix: string): Promise<BranchTaskStateEntry[]> {
+	private async loadWorktreeTaskIdReservations(taskPrefix: string): Promise<string[]> {
 		const backlogDir = await this.getBacklogDirectoryName();
 		const projectRoot = this.fs.rootDir;
+		const readProjectIds = async (root: string, worktreeRoot: string): Promise<string[]> => {
+			const [entries, releaseIds] = await Promise.all([
+				this.loadTaskFileNameEntriesFromProject(root, backlogDir, taskPrefix, worktreeRoot),
+				readReleaseTaskIds(join(root, backlogDir)),
+			]);
+			return [...entries.map(({ id }) => id), ...releaseIds];
+		};
 		// This project is always read: outside a Git repository there is no worktree list to find it in.
-		const entries = await this.loadTaskFileNameEntriesFromProject(projectRoot, backlogDir, taskPrefix, projectRoot);
+		const ids = await readProjectIds(projectRoot, projectRoot);
 
 		const [repoRoot, worktreeRoots] = await Promise.all([this.git.getRepositoryRoot(), this.git.listWorktreePaths()]);
 		if (!repoRoot) {
-			return entries;
+			return ids;
 		}
 		const projectRelativePath = relative(repoRoot, projectRoot);
 		if (projectRelativePath.startsWith("..") || isAbsolute(projectRelativePath)) {
-			return entries;
+			return ids;
 		}
 
 		for (const worktreeRoot of worktreeRoots) {
 			const worktreeProjectRoot = projectRelativePath ? join(worktreeRoot, projectRelativePath) : worktreeRoot;
 			if (worktreeProjectRoot === projectRoot) continue;
-			entries.push(
-				...(await this.loadTaskFileNameEntriesFromProject(worktreeProjectRoot, backlogDir, taskPrefix, worktreeRoot)),
-			);
+			ids.push(...(await readProjectIds(worktreeProjectRoot, worktreeRoot)));
 		}
 
-		return entries;
+		return ids;
+	}
+
+	private async loadUnmatchedTaskFilenameClaims(
+		filesystem: FileSystem,
+		taskPrefix: string,
+		parsedTasks: Task[],
+	): Promise<TaskIdentityRecord[]> {
+		const parsedIds = new Map(parsedTasks.map((task) => [task.filePath, canonicalTaskId(task.id)]));
+		const root = filesystem.rootDir;
+		const entries = await this.loadTaskFileNameEntriesFromProject(root, filesystem.backlogDirName, taskPrefix, root);
+		// A failed parse must not make a filename's identity claim disappear from release lookups.
+		return entries
+			.filter(({ id, path }) => parsedIds.get(path) !== canonicalTaskId(id))
+			.map((entry) => ({ ...entry, workingCopy: true }));
 	}
 
 	/**
@@ -2120,8 +2148,8 @@ export class Core {
 
 	/**
 	 * Every task ID that is taken: tasks on the board and archived tasks, in the working copy, in
-	 * sibling worktrees and (when cross-branch checks are enabled) in the scanned branches. An
-	 * archived task keeps its ID, so allocation never hands that ID out again.
+	 * sibling worktrees and (when cross-branch checks are enabled) in the scanned branches, plus
+	 * references retained by local releases.
 	 */
 	private async getOccupiedTaskIds(): Promise<string[]> {
 		const snapshot = await this.loadTasksWithStableBranchSnapshot({ forceRemoteRefresh: true });
@@ -2129,12 +2157,8 @@ export class Core {
 		const taskPrefix = config?.prefixes?.task ?? "task";
 		if (!snapshot.identityIndex) throw new Error("Task corpus identity index was not initialized");
 
-		// The identity index holds the IDs stored in frontmatter. A number is also taken when a file
-		// name claims it, in this project or in a worktree of the same repository.
-		const fileNameEntries = await this.loadTaskFileNameEntries(taskPrefix);
-		const occupiedIds = new Set(snapshot.identityIndex.getOccupiedIds());
-		for (const entry of fileNameEntries) occupiedIds.add(entry.id);
-		return [...occupiedIds];
+		const worktreeIds = await this.loadWorktreeTaskIdReservations(taskPrefix);
+		return [...new Set([...snapshot.identityIndex.getOccupiedIds(), ...worktreeIds])];
 	}
 
 	/**
@@ -2642,6 +2666,17 @@ export class Core {
 		}
 		const roles = normalizeTaskRoles(input);
 		let mutated = false;
+		const jira = normalizeJiraSnapshotUpdate(input);
+		if (jira) {
+			if (extractAnyPrefix(task.id)?.toLowerCase() === "draft") {
+				throw new Error("Снимок Jira можно изменить только в опубликованной задаче.");
+			}
+			// Clearing also removes opaque legacy YAML values that were not read into the task.
+			if (jira.jiraKey === null || task.jiraKey !== jira.jiraKey || task.jiraTitle !== jira.jiraTitle) {
+				Object.assign(task, jira);
+				mutated = true;
+			}
+		}
 		for (const { field } of TASK_ROLE_FIELDS) {
 			const role = roles[field];
 			if (role !== undefined && role !== (task[field] ?? null)) {

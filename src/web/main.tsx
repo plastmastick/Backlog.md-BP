@@ -5,6 +5,7 @@ import App from "./App";
 import WorkspacePage from "./components/WorkspacePage";
 import { WorkspaceProvider } from "./contexts/WorkspaceContext";
 import { ApiClient } from "./lib/api";
+import { APP_PAGES } from "./lib/app-pages";
 import { browserSnapshot } from "./lib/browser-snapshot";
 import { readTaskRouteState } from "./lib/task-links";
 import { fetchBrowserWorkspace, projectIdFromPath, projectPageBase } from "./lib/workspace";
@@ -67,8 +68,10 @@ async function openPage() {
 	const path = window.location.pathname;
 	const selectedId = projectIdFromPath(path);
 	const workspaceRecords = path.startsWith("/workspace/");
+	const releasesPath = APP_PAGES.releases.path;
 	const workspaceTopLevel =
-		path === "/" || path === "/tasks" || path === "/architecture" || path === "/statistics";
+		path === "/" || path === "/tasks" || path === "/architecture" || path === "/statistics" ||
+		path === releasesPath || path.startsWith(`${releasesPath}/`);
 	if (!browserSnapshot && (workspaceTopLevel || selectedId || workspaceRecords)) {
 		const workspace = await fetchBrowserWorkspace();
 		if (workspace.mode === "workspace") {
