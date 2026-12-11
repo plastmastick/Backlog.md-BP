@@ -13,6 +13,8 @@ import DraftsList from './components/DraftsList';
 import Settings from './components/Settings';
 import Statistics from './components/Statistics';
 import MilestonesPage from './components/MilestonesPage';
+import { ReleaseCreatePage } from './components/ReleaseForm';
+import { ReleaseDetailPage, ReleasesPage } from './components/ReleasesPage';
 import TaskDetails from './components/TaskDetails';
 import TaskPageLayout from './components/TaskPageLayout';
 import { useCloseTaskRoute, useOpenTask } from './components/TaskLink';
@@ -28,6 +30,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { ProjectProvider } from './contexts/ProjectContext';
 import { TaskIdIndexProvider } from './contexts/TaskIdIndexContext';
 import { AddressBarLocationProvider } from './contexts/AddressBarLocationContext';
+import { useProjectReleases } from './contexts/WorkspaceContext';
 import {
 	type Decision,
 	type DecisionSearchResult,
@@ -87,6 +90,7 @@ export function AppContent({
   onDependencyCleanup: ReportDependencyCleanup;
 }) {
   const { apiClient, canWrite, projectId, sections } = useBrowserAccess();
+  const showReleases = useProjectReleases();
   const { t } = useI18n();
   const overviewProject = overviewTask ? projectId : undefined;
   const landingPath = (sections.tasks && TASK_LAYOUT_PATHS[readRememberedTaskLayout()])
@@ -860,6 +864,13 @@ export function AppContent({
               <Route path="drafts" element={<DraftsList onNewDraft={handleNewDraft} statuses={statuses} priorities={config?.priorities} dateFormat={config?.dateFormat} />} />
             )}
             {projectRecordRoutes}
+            {showReleases && (
+              <>
+                <Route path="releases" element={<ReleasesPage />} />
+                <Route path="releases/new" element={<ReleaseCreatePage />} />
+                <Route path="releases/:id" element={<ReleaseDetailPage />} />
+              </>
+            )}
             <Route path="settings" element={<Settings />} />
             {!canWrite && <Route path="*" element={<Navigate to={landingPath} replace />} />}
           </Route>

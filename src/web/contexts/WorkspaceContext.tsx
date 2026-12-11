@@ -20,6 +20,12 @@ interface WorkspaceState {
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
 export const useWorkspace = () => useContext(WorkspaceContext);
 
+export function useProjectReleases() {
+	const workspace = useWorkspace();
+	const { canWrite, projectId, workspaceRecords } = useBrowserAccess();
+	return canWrite && !workspace && !projectId && !workspaceRecords;
+}
+
 /** The Overview router serves every checkout, so links in its task editor include the owning project explicitly.
  * A project page's router already supplies that prefix through its basename. */
 export function useOverviewTaskProject() {

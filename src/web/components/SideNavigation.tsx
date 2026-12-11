@@ -1,4 +1,4 @@
-import { useWorkspace } from '../contexts/WorkspaceContext';
+import { useProjectReleases, useWorkspace } from '../contexts/WorkspaceContext';
 import WorkspaceNavigation from './WorkspaceNavigation';
 import { useState, useEffect, useCallback, memo, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -88,6 +88,11 @@ const Icons = {
 			<circle cx="12" cy="12" r="1" strokeWidth={2} />
 		</svg>
 	),
+	Release: () => (
+		<svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 16 16">
+			<path strokeLinejoin="round" d="M2 5h12v8.5H2zM1.5 2.5h13V5h-13zM6 8h4" />
+		</svg>
+	),
 	Architecture: () => (
 		<svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 16 16">
 			<rect x="2" y="2" width="4.5" height="3.5" rx="0.8" strokeWidth={1.5} />
@@ -134,6 +139,7 @@ const SideNavigation = memo(function SideNavigation({
 	onCloseDrawer,
 }: SideNavigationProps) {
 	const workspace = useWorkspace();
+	const showReleases = useProjectReleases();
 	const inWorkspace = workspace !== null;
 	const selectedProject = workspace?.projects.find(project => project.id === workspace.selectedId);
 	const { canWrite, sections } = useBrowserAccess();
@@ -205,6 +211,7 @@ const SideNavigation = memo(function SideNavigation({
 		{ path: tasksPath, label: t(APP_PAGES.tasks.labelKey), Icon: Icons.Tasks, visible: sections.tasks, count: countBadge(taskCount, t('nav.nounTask')) },
 		{ path: APP_PAGES.architecture.path, label: t(APP_PAGES.architecture.labelKey), Icon: Icons.Architecture, visible: showArchitecture },
 		...(isCollapsed && !inWorkspace ? [draftLink, milestoneLink] : [milestoneLink, draftLink]),
+		{ path: APP_PAGES.releases.path, label: APP_PAGES.releases.label, Icon: Icons.Release, visible: showReleases },
 		{ path: APP_PAGES.documents.path, label: t(APP_PAGES.documents.labelKey), Icon: Icons.DocumentPage, visible: sections.docs, count: countBadge(docs.length, t('nav.nounDocument')) },
 		{ path: APP_PAGES.decisions.path, label: t(APP_PAGES.decisions.labelKey), Icon: Icons.Decision, visible: sections.decisions, count: countBadge(decisions.length, t('nav.nounDecision')) },
 		{ path: APP_PAGES.statistics.path, label: t(APP_PAGES.statistics.labelKey), Icon: Icons.Statistics, visible: sections.tasks },

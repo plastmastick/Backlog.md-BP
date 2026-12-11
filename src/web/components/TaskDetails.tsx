@@ -14,6 +14,7 @@ import { evaluateTaskGoverningDecisions, normalizeDecisionReferenceInput } from 
 import { type TaskDetail, taskDependencyGraph, taskReadiness } from "../../core/task-detail";
 import { getTaskCapabilities, isDraftTaskRecord } from "../../core/task-lifecycle";
 import { decisionIdKey } from "../../utils/decision-id";
+import { normalizeJiraSnapshotUpdate, readJiraSnapshot } from "../../utils/jira-snapshot";
 import { TASK_ROLE_FIELDS } from "../../utils/task-roles.ts";
 import Modal, { isExpandedCombobox } from "./Modal";
 import { ApiError, type TaskUpdateRequest, NetworkError, readDemotionFailureCause, readMovedFailureState } from "../lib/api";
@@ -107,6 +108,7 @@ type TaskDetailsFormState = {
   status: string;
   assignee: string[];
   roles: TaskRoleValues;
+  jira: { jiraKey: string; jiraTitle: string };
   labels: string[];
   priority: string;
   taskType: string;
@@ -168,6 +170,11 @@ const preserveDirtyRefreshValue = <T,>(
 const mapRoleValues = (valueFor: (field: TaskRoleField) => string): TaskRoleValues =>
   Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, valueFor(field)])) as TaskRoleValues;
 
+const jiraFormValues = (task?: Task): TaskDetailsFormState["jira"] => ({
+  jiraKey: task?.jiraKey ?? "",
+  jiraTitle: task?.jiraTitle ?? "",
+});
+
 const buildTaskDetailsFormState = ({
   task,
   isCreateMode,
@@ -194,6 +201,7 @@ const buildTaskDetailsFormState = ({
   status: isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")),
   assignee: task?.assignee || createModeAssignee,
   roles: mapRoleValues((field) => task?.[field] ?? ""),
+  jira: jiraFormValues(task),
   labels: task?.labels || [],
   priority: task?.priority || "",
   taskType: task?.type || "",
@@ -356,6 +364,7 @@ export default function TaskDetails({
   const [status, setStatus] = useState(isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")));
   const [assignee, setAssignee] = useState<string[]>(task?.assignee || createModeAssignee);
   const [roles, setRoles] = useState(() => mapRoleValues((field) => task?.[field] ?? ""));
+  const [jira, setJira] = useState(() => jiraFormValues(task));
   const [labels, setLabels] = useState<string[]>(task?.labels || []);
   const [priority, setPriority] = useState<string>(task?.priority || "");
   const [taskType, setTaskType] = useState<string>(task?.type || "");
@@ -427,6 +436,7 @@ export default function TaskDetails({
     setStatus(next.status);
     setAssignee(next.assignee);
     setRoles(next.roles);
+    setJira(next.jira);
     setLabels(next.labels);
     setPriority(next.priority);
     setTaskType(next.taskType);
@@ -482,6 +492,8 @@ export default function TaskDetails({
     if (value !== (baseline?.roles[field].trim() ?? "")) roleUpdates[field] = value || null;
   }
   const hasRoleChanges = Object.keys(roleUpdates).length > 0;
+  const showJiraFields = !isCreateMode && !isOpenDraft;
+  const hasJiraChanges = showJiraFields && !areJsonEqual(jira, baseline?.jira);
 
   const isDirty = useMemo(() => {
     if (!baseline) return false;
@@ -493,10 +505,11 @@ export default function TaskDetails({
       finalSummary !== baseline.finalSummary ||
       dueDate !== baseline.dueDate ||
       hasRoleChanges ||
+      hasJiraChanges ||
       JSON.stringify(criteria) !== JSON.stringify(baseline.criteria) ||
       JSON.stringify(definitionOfDone) !== JSON.stringify(baseline.definitionOfDone)
     );
-  }, [title, description, plan, notes, finalSummary, dueDate, hasRoleChanges, criteria, definitionOfDone, baseline]);
+  }, [title, description, plan, notes, finalSummary, dueDate, hasRoleChanges, hasJiraChanges, criteria, definitionOfDone, baseline]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -619,6 +632,7 @@ export default function TaskDetails({
       setRoles((current) => mapRoleValues((field) =>
         preserveDirtyRefreshValue(current[field], previousFormState.roles[field], nextFormState.roles[field]),
       ));
+      setJira((current) => preserveDirtyRefreshValue(current, previousFormState.jira, nextFormState.jira, areJsonEqual));
       setLabels((current) =>
         preserveDirtyRefreshValue(current, previousFormState.labels, nextFormState.labels, areJsonEqual),
       );
@@ -912,6 +926,9 @@ export default function TaskDetails({
     }
 
     try {
+      const jiraUpdate = hasJiraChanges ? normalizeJiraSnapshotUpdate(
+        !jira.jiraKey.trim() && !jira.jiraTitle.trim() ? { jiraKey: null, jiraTitle: null } : jira,
+      ) : undefined;
       const taskData: TaskUpdatePayload = {
         title: title.trim(),
         description,
@@ -926,6 +943,7 @@ export default function TaskDetails({
         // field. On edit an explicit empty list clears the assignees.
         ...(isCreateMode && assignee.length === 0 && createModeAssignee.length === 0 ? {} : { assignee }),
         ...roleUpdates,
+        ...jiraUpdate,
         labels,
         priority: priority === "" ? undefined : priority,
         dependencies,
@@ -1726,6 +1744,29 @@ export default function TaskDetails({
   const showMilestoneInline = !isCompactPanelPreview || Boolean(milestoneSelectionValue);
   const showParentInline = !isCompactPanelPreview || Boolean(task?.parentTaskId);
   const showDependenciesInline = !isCompactPanelPreview || dependencies.length > 0 || Boolean(shownReadiness && !shownReadiness.isReady);
+  const editJira = mode === "edit" && !isReadOnly;
+  const savedJira = readJiraSnapshot(jira);
+  const jiraRows = showJiraFields && (editJira || savedJira) && ([
+    ["jiraKey", "Ключ Jira"],
+    ["jiraTitle", "Название Jira"],
+  ] as const).map(([field, label]) => (
+    <PropertyRow key={field} label={label}>
+      {editJira ? (
+        <input
+          name={field}
+          type="text"
+          aria-label={label}
+          value={jira[field]}
+          disabled={saving || refreshing}
+          onChange={(event) => {
+            const value = event.target.value;
+            setJira((current) => ({ ...current, [field]: value }));
+          }}
+          className="property-field border-line! text-sm text-ink"
+        />
+      ) : <PropertyText value={savedJira?.[field] ?? ""} />}
+    </PropertyRow>
+  ));
   const emptyRoleLabel = "Не назначен";
   const roleRows = TASK_ROLE_FIELDS.map(({ field, label }) => {
     const change = roleChanges.get(field);
@@ -1848,6 +1889,7 @@ export default function TaskDetails({
           </PropertyRow>
 
           {roleRows.filter(({ inline }) => inline).map(({ row }) => row)}
+          {jiraRows}
 
           {showTypeInline && typeRow}
 

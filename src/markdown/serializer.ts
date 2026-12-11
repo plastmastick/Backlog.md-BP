@@ -59,6 +59,9 @@ export function serializeTask(task: Task, originalContent = ""): string {
 	const frontmatter = {
 		id: task.id,
 		title: task.title,
+		// Leave untyped legacy values in the original YAML unless explicitly replaced or cleared.
+		...(task.jiraKey !== undefined && { jira_key: task.jiraKey ?? undefined }),
+		...(task.jiraTitle !== undefined && { jira_title: task.jiraTitle ?? undefined }),
 		status: task.status,
 		assignee: task.assignee,
 		...Object.fromEntries(

@@ -4,6 +4,7 @@ import { computeProjectOverview, type ProjectOverview as ProjectOverviewModel } 
 import type { Decision } from "../../types";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useProjectReleases } from "../contexts/WorkspaceContext";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { readRememberedTaskLayout, TASK_LAYOUT_PATHS } from "../lib/task-view";
 import { createRecordUrlPath } from "../utils/urlHelpers";
@@ -21,6 +22,7 @@ import {
 	WaitingCells,
 } from "./OverviewPrimitives";
 import { NewButton, PageHeader } from "./PageHeader";
+import { ReleaseActivityChart } from "./ReleaseActivityChart";
 import { SuccessToast } from "./SuccessToast";
 import TaskLink from "./TaskLink";
 import { ArchiveBoxIcon, Button } from "./ui";
@@ -251,6 +253,7 @@ export default function ProjectOverview({
 	onRefreshData,
 }: ProjectOverviewProps) {
 	const { apiClient, canWrite } = useBrowserAccess();
+	const showReleases = useProjectReleases();
 	const { t } = useI18n();
 	const [overview, setOverview] = useState<ProjectOverviewModel | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -361,6 +364,7 @@ export default function ProjectOverview({
 							dateFormat={effectiveDateFormat}
 						/>
 					)}
+					{showReleases && <ReleaseActivityChart />}
 				</div>
 			)}
 

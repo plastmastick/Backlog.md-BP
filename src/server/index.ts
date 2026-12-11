@@ -270,6 +270,10 @@ export class BacklogServer {
 
 	private routes(rejectUntrustedBrowserRequest: RequestGuard, rejectUnsafeUuidRequest: RequestGuard): Routes {
 		const routes: Routes = { "/": spaIndexHtml };
+		if (this.standaloneProject) {
+			routes["/releases"] = spaIndexHtml;
+			routes["/releases/*"] = spaIndexHtml;
+		}
 		// Bun serves these handlers without going through fetch. Only the static shell contains no project data.
 		function addHandlers(
 			path: string,

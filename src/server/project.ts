@@ -36,6 +36,7 @@ import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { type BoardSyncResult, BoardSyncWorker } from "./board-sync.ts";
 import { openInEditor, projectFileErrorResponse, readMovedState } from "./record-responses.ts";
 import { BrowserRecords } from "./record-routes.ts";
+import { browserReleaseRoutes } from "./release-routes.ts";
 
 // Regex pattern to match any prefix (letters followed by dash)
 const PREFIX_PATTERN = /^[a-zA-Z]+-/i;
@@ -312,6 +313,7 @@ export class BrowserProject {
 
 	routes() {
 		return {
+			...(this.id === undefined ? browserReleaseRoutes(this.core) : {}),
 			...new BrowserRecords(
 				() => this.core,
 				() => this.broadcastDataUpdated(),
