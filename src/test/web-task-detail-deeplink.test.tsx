@@ -108,6 +108,7 @@ type FetchExpectation = {
 
 type FetchCall = FetchExpectation & {
 	url: string;
+	init?: RequestInit;
 	started: boolean;
 	settled: boolean;
 	readerDepth: number;
@@ -161,6 +162,7 @@ class FetchOperation {
 		const call: FetchCall = {
 			...expectation,
 			url: `${url.pathname}${url.search}`,
+			init,
 			started: true,
 			settled: false,
 			readerDepth: 0,
@@ -604,6 +606,34 @@ const travel = async (direction: "back" | "forward", expectations: FetchExpectat
 // The same task detail article is presented in the panel and on its dedicated page.
 const taskPageOf = (container: HTMLElement) => container.querySelector<HTMLElement>("article");
 
+const roleChipInput = (container: HTMLElement, field: string) => {
+	const input = taskPageOf(container)?.querySelector<HTMLInputElement>(`#chip-input-${field}`);
+	if (!input) throw new Error(`Missing role chip input: ${field}`);
+	return input;
+};
+
+const expectRoleWrite = (label: string, id: string, field: string): FetchExpectation => ({
+	label,
+	match: (url, init) => url.pathname === `/api/tasks/${id}` && init?.method === "PUT" &&
+		Object.hasOwn(JSON.parse(String(init.body)), field),
+	manual: true,
+});
+
+const respondToRoleWrite = async (
+	operation: FetchOperation,
+	label: string,
+	body: Record<string, unknown>,
+	response: Response,
+) => {
+	const call = operation.calls.find((candidate) => candidate.label === label);
+	if (!call) throw new Error(`Missing role write: ${label}`);
+	expect(JSON.parse(String(call.init?.body))).toEqual(body);
+	await act(async () => {
+		operation.respond(label, response);
+		await operation.settle(label);
+	});
+};
+
 const expandTaskButton = (container: HTMLElement) =>
 	Array.from(taskPageOf(container)?.querySelectorAll("button") ?? []).find((button) => button.textContent?.trim() === "Expand");
 
@@ -680,6 +710,156 @@ afterEach(async () => {
 });
 
 describe("task detail routes", () => {
+	it.each([
+		{ id: "BACK-303", url: "/tasks/BACK-303/role-preview" },
+		{ id: "TASK-11111111-2222-4333-8444-555555555555", url: "/board?task=TASK-11111111-2222-4333-8444-555555555555" },
+	])("assigns, replaces and clears a role in the preview for $id", async ({ id, url }) => {
+		const task = { ...tasks[0]!, id, title: "Role preview", revision: "role-initial", taskTester: null as string | null };
+		tasks.push(task);
+		try {
+			const container = await renderApp(url);
+			const tester = () => roleChipInput(container, "taskTester");
+			const remove = () => tester().closest("dd")?.querySelector<HTMLButtonElement>('button[aria-label="Очистить роль «Тестировщик»"]') ?? null;
+			const more = tester().closest("details");
+			if (more) {
+				await click(more.querySelector("summary")!);
+				expect(more.open).toBe(true);
+			}
+			expect(tester().labels?.[0]?.textContent).toBe("Тестировщик");
+			expect(tester().closest("dd")?.textContent).toContain("Не назначен");
+
+			const assign = new FetchOperation("assign an inline role", [
+				expectRoleWrite("assign", id, "taskTester"),
+			]);
+			await setInputValue(tester(), "  First, Last,");
+			await press(tester(), ",");
+			await press(tester(), "Enter", { isComposing: true });
+			expect(assign.calls).toHaveLength(0);
+			await press(tester(), "Enter");
+			Object.assign(task, { taskTester: "First, Last,", revision: "role-assigned" });
+			await respondToRoleWrite(assign, "assign", { taskTester: "First, Last,", expectedRevision: "role-initial" }, json(task));
+			assign.finish();
+			expect(remove()).not.toBeNull();
+
+			const longName = "long-name".repeat(16);
+			const replace = new FetchOperation("replace an inline role", [
+				expectRoleWrite("replace", id, "taskTester"),
+			]);
+			await press(tester(), "Backspace");
+			await setInputValue(tester(), "First, Last,");
+			await press(tester(), "Enter");
+			expect(replace.calls).toHaveLength(0);
+			await setInputValue(tester(), `  ${longName}  `);
+			await press(tester(), "Enter");
+			Object.assign(task, { taskTester: longName, revision: "role-replaced" });
+			await respondToRoleWrite(replace, "replace", { taskTester: longName, expectedRevision: "role-assigned" }, json(task));
+			replace.finish();
+			await pushRoute("/tasks");
+			await pushRoute(url, [expectFetch("reopened task", `/api/task/${id}`)]);
+			expect(tester().parentElement?.textContent).toBe(longName);
+			expect(tester().closest("dd")?.querySelectorAll("button")).toHaveLength(1);
+
+			const clear = new FetchOperation("clear an inline role", [
+				expectRoleWrite("clear", id, "taskTester"),
+			]);
+			await click(remove()!);
+			Object.assign(task, { taskTester: null, revision: "role-cleared" });
+			await respondToRoleWrite(clear, "clear", { taskTester: null, expectedRevision: "role-replaced" }, json(task));
+			clear.finish();
+			expect(tester().closest("dd")?.textContent).toContain("Не назначен");
+			expect(remove()).toBeNull();
+		} finally {
+			tasks.pop();
+		}
+	});
+
+	it("keeps confirmed role chips pending, serializes writes, and reports a field error", async () => {
+		const task = { ...tasks[0]!, id: "BACK-303", revision: "role-initial", taskTester: "Confirmed tester", taskAuthor: "Confirmed author" };
+		tasks.push(task);
+		try {
+			const container = await renderApp(`/tasks/${task.id}`);
+			const tester = roleChipInput(container, "taskTester");
+			const author = roleChipInput(container, "taskAuthor");
+			const page = taskPageOf(container)!;
+			const edit = Array.from(page.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Edit")!;
+			const writes = new FetchOperation("serial role writes", [
+				expectRoleWrite("tester", task.id, "taskTester"),
+				expectRoleWrite("author", task.id, "taskAuthor"),
+			]);
+			await setInputValue(tester, "Replacement");
+			await press(tester, "Enter");
+			expect(tester.parentElement?.textContent).toBe("Confirmed tester");
+			expect(tester.disabled).toBe(true);
+			expect(tester.closest('[aria-busy="true"]')).not.toBeNull();
+			expect(edit.disabled).toBe(true);
+			await press(page, "e");
+			expect(tester.isConnected).toBe(true);
+			await setInputValue(author, "Invalid Author");
+			await press(author, "Enter");
+			expect(author.disabled).toBe(true);
+			expect(writes.calls.map(({ label }) => label)).toEqual(["tester"]);
+			Object.assign(task, { taskTester: "Replacement", revision: "role-saved" });
+			await respondToRoleWrite(writes, "tester", { taskTester: "Replacement", expectedRevision: "role-initial" }, json(task));
+			expect(tester.parentElement?.textContent).toBe("Replacement");
+			expect(author.parentElement?.textContent).toBe("Confirmed author");
+			await respondToRoleWrite(writes, "author", { taskAuthor: "Invalid Author", expectedRevision: "role-saved" },
+				json({ error: "Invalid participant name", field: "taskAuthor" }, 400));
+			writes.finish();
+			expect(author.disabled).toBe(false);
+			expect(author.getAttribute("aria-invalid")).toBe("true");
+			const error = document.getElementById(author.getAttribute("aria-describedby")!);
+			expect(error?.textContent).toBe("Invalid participant name");
+			expect(error?.getAttribute("role")).toBe("alert");
+			expect(tester.getAttribute("aria-invalid")).toBeNull();
+			await click(edit);
+			expect(page.querySelector<HTMLInputElement>('input[name="taskTester"]')?.value).toBe("Replacement");
+			expect(page.querySelector<HTMLInputElement>('input[name="taskAuthor"]')?.value).toBe("Confirmed author");
+			await click(Array.from(page.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Cancel")!);
+
+			const conflictedAuthor = roleChipInput(container, "taskAuthor");
+			const conflict = new FetchOperation("conflicted role write", [expectRoleWrite("author", task.id, "taskAuthor")]);
+			await setInputValue(conflictedAuthor, "New author");
+			await press(conflictedAuthor, "Enter");
+			await respondToRoleWrite(conflict, "author", { taskAuthor: "New author", expectedRevision: "role-saved" },
+				json({ error: "Task changed", code: "TASK_CHANGED" }, 409));
+			conflict.finish();
+			expect(conflictedAuthor.parentElement?.textContent).toBe("Confirmed author");
+			expect(conflictedAuthor.disabled).toBe(true);
+			expect(document.getElementById(conflictedAuthor.getAttribute("aria-describedby")!)?.textContent).toContain("Откройте карточку заново");
+		} finally {
+			tasks.pop();
+		}
+	});
+
+	it("ignores a late role response after navigating to an archived task", async () => {
+		const task = { ...tasks[0]!, id: "BACK-303", revision: "role-initial", taskTester: "Confirmed tester" };
+		const archived: Task = { ...task, id: "BACK-304", source: "archived", taskTester: "Archived tester" };
+		tasks.push(task, archived);
+		try {
+			const container = await renderApp(`/tasks/${task.id}`);
+			const writes = new FetchOperation("late role write", [
+				expectRoleWrite("tester", task.id, "taskTester"),
+				expectFetch("archived task", `/api/task/${archived.id}`),
+			]);
+			const tester = roleChipInput(container, "taskTester");
+			await setInputValue(tester, "Replacement");
+			await press(tester, "Enter");
+			await pushRoute(`/tasks/${archived.id}`);
+			await act(async () => writes.settle("archived task"));
+			const page = taskPageOf(container)!;
+			expect(page.textContent).toContain("Archived tester");
+			expect(page.querySelector('input[id^="chip-input-task"]')).toBeNull();
+			await respondToRoleWrite(writes, "tester", { taskTester: "Replacement", expectedRevision: "role-initial" },
+				json({ ...task, taskTester: "Replacement", revision: "role-saved" }));
+			writes.finish();
+			expect(writes.calls.map(({ label }) => label)).toEqual(["tester", "archived task"]);
+			expect(page.textContent).toContain("Archived tester");
+			expect(page.textContent).not.toContain("Replacement");
+		} finally {
+			tasks.splice(-2);
+		}
+	});
+
 	it("preserves a retained Core phase when initial data loading starts after the socket connects", async () => {
 		const phase = "Loading tasks from local and remote branches...";
 		let observedWhileSearchPending = false;
@@ -1092,7 +1272,8 @@ describe("task detail routes", () => {
 			const page = taskPageOf(container) as HTMLElement;
 			for (const { field, label } of TASK_ROLE_FIELDS) {
 				const rowLabel = Array.from(page.querySelectorAll("dt")).find((term) => term.textContent === label);
-				expect(rowLabel?.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe(`Remove ${roles[field]}`);
+				expect(rowLabel?.nextElementSibling?.textContent).toContain(roles[field]);
+				expect(rowLabel?.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe(`Очистить роль «${label}»`);
 			}
 
 			await click(findButton(page, "Edit"));

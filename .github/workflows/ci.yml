@@ -243,7 +243,7 @@ jobs:
       - name: Build and smoke-test Nix package
         run: |
           nix build .#backlog-md --print-build-logs
-          expected_version="$(jq -r '.version + "+" + .backlogForkSuffix' package.json)"
+          expected_version="$(jq -r '.version + "-" + .backlogForkSuffix' package.json)"
           actual_version="$(./result/bin/backlog --version)"
           test "$actual_version" = "$expected_version"
           ./result/bin/backlog --help >/dev/null

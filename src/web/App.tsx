@@ -705,7 +705,7 @@ export function AppContent({
       dateFormat={config?.dateFormat}
       onOpenTask={handleOpenTask}
       onNewTask={config ? handleNewTask : undefined}
-      uuidCreation={projectName === 'DocSource' ? { onNewUuidTask: handleNewUuidTask, queueRevision: uuidQueueRevision } : undefined}
+      uuidCreation={config?.uuidTaskPublication ? { onNewUuidTask: handleNewUuidTask, queueRevision: uuidQueueRevision } : undefined}
       onRefreshData={refreshData}
       onTasksUpdated={applyReorderedTasks}
     />

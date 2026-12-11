@@ -254,6 +254,7 @@ export default function TaskDetails({
   const [interactiveMode, setMode] = useState<Mode>(isCreateMode ? "create" : "preview");
   const mode = canWrite ? interactiveMode : "preview";
   const canEditPreview = mode === "preview" && Boolean(capabilities?.canEdit);
+  const canEditRolesInline = canEditPreview && Boolean(capabilities?.canChangeProperties);
   // The files of a task open in the viewer while the task is being read on a live server (canWrite is false only in a
   // static export, which has no server to read files from). The viewed file is the address's #file= fragment, read from
   // the address bar, because inside the routes the location is the page beneath the task.
@@ -348,8 +349,10 @@ export default function TaskDetails({
   const [typeUpdateError, setTypeUpdateError] = useState<string | null>(null);
   const [isTypeUpdating, setIsTypeUpdating] = useState(false);
   const typeUpdateInFlightRef = useRef(false);
-  const roleUpdateInFlightRef = useRef<string | null>(null);
-  const [roleUpdateOwner, setRoleUpdateOwner] = useState<string | null>(null);
+  // Keep the confirmed chip visible while a role write is queued or awaiting acknowledgment.
+  const roleChangesRef = useRef(new Map<TaskRoleField, { pendingValue: string } | { error: string }>());
+  const [roleChanges, setRoleChanges] = useState(() => new Map(roleChangesRef.current));
+  const hasPendingRoleChange = [...roleChanges.values()].some((change) => "pendingValue" in change);
   const [dependencies, setDependencies] = useState<string[]>(task?.dependencies || []);
   const [references, setReferences] = useState<string[]>(task?.references || []);
   const [decisions, setDecisions] = useState<string[]>(task?.decisions || []);
@@ -502,7 +505,16 @@ export default function TaskDetails({
     setDemoting(false);
     setRefreshing(false);
     setNewVersionAvailable(false);
+    roleChangesRef.current = new Map();
+    setRoleChanges(new Map());
   }, [recordIdentity]);
+
+  const startEditing = () => {
+    if (!canEditPreview || demoting || [...roleChangesRef.current.values()].some((change) => "pendingValue" in change)) return;
+    roleChangesRef.current.clear();
+    setRoleChanges(new Map());
+    setMode("edit");
+  };
 
   // The task page's keys, which act only while focus is in the page: E starts editing, Cmd/Ctrl+S saves, and Escape
   // cancels the edit (outside edit mode the page layout closes the page on Escape). They run before the controls of the
@@ -528,7 +540,7 @@ export default function TaskDetails({
     if (e.key.toLowerCase() === "e" && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       e.stopPropagation();
-      setMode("edit");
+      startEditing();
     }
   };
 
@@ -1075,30 +1087,37 @@ export default function TaskDetails({
   };
 
   const handleInlineRoleChange = async (field: TaskRoleField, values: string[]) => {
-    if (!task || !canChangeProperties || isReadOnly || demoting || roleUpdateInFlightRef.current === recordIdentity) return;
+    const changes = roleChangesRef.current;
+    const change = changes.get(field);
+    if (!task || !canEditRolesInline || demoting || newVersionAvailable || (change && "pendingValue" in change)) return;
     const value = values[0]?.trim() || null;
     if (value === (roles[field] || null)) return;
     const owner = recordIdentity;
     const session = editSessionRef.current;
     const isCurrent = () => recordIdentityRef.current === owner && editSessionRef.current === session;
-    roleUpdateInFlightRef.current = owner;
-    setRoleUpdateOwner(owner);
-    setError(null);
+    changes.set(field, { pendingValue: roles[field] });
+    setRoleChanges(new Map(changes));
     try {
       const updated = await persistTaskUpdates({ [field]: value });
-      if (isCurrent()) setRoles((current) => ({ ...current, [field]: updated[field] ?? "" }));
-      try {
-        await onSaved?.();
-      } catch (error) {
-        console.error("Task role was saved, but refreshing task data failed", error);
-      }
+      if (!isCurrent()) return;
+      setRoles((current) => ({ ...current, [field]: updated[field] ?? "" }));
+      changes.delete(field);
     } catch (error) {
-      if (isCurrent()) setError(error instanceof Error ? error.message : String(error), field);
+      if (!isCurrent()) return;
+      const message = isTaskChangedError(error)
+        ? "Задача изменилась. Откройте карточку заново и проверьте назначение перед повтором."
+        : error instanceof NetworkError
+          ? "Ответ о сохранении не получен. Перед повтором откройте карточку заново и проверьте назначение."
+          : error instanceof Error ? error.message : "Не удалось сохранить роль.";
+      changes.set(field, { error: message });
+      return;
     } finally {
-      if (roleUpdateInFlightRef.current === owner) {
-        roleUpdateInFlightRef.current = null;
-        setRoleUpdateOwner(null);
-      }
+      if (isCurrent()) setRoleChanges(new Map(changes));
+    }
+    try {
+      await onSaved?.();
+    } catch (error) {
+      console.error("Task role was saved, but refreshing task data failed", error);
     }
   };
 
@@ -1694,41 +1713,55 @@ export default function TaskDetails({
   const showMilestoneInline = !isCompactPanelPreview || Boolean(milestoneSelectionValue);
   const showParentInline = !isCompactPanelPreview || Boolean(task?.parentTaskId);
   const showDependenciesInline = !isCompactPanelPreview || dependencies.length > 0 || Boolean(shownReadiness && !shownReadiness.isReady);
-  const roleRows = TASK_ROLE_FIELDS.map(({ field, label }) => ({
-    inline: !isCompactPanelPreview || Boolean(roles[field]),
-    row: (
-      <PropertyRow key={field} label={label}>
-        {isEditing && !isReadOnly ? (
-          <input
-            name={field}
-            type="text"
-            aria-label={label}
-            aria-invalid={error?.field === field || undefined}
-            aria-describedby={error?.field === field ? errorId : undefined}
-            value={roles[field]}
-            disabled={saving || refreshing}
-            onChange={(event) => {
-              const value = event.target.value;
-              setRoles((current) => ({ ...current, [field]: value }));
-              if (error?.field === field) setError(null);
-            }}
-            className="property-field border-line! text-sm text-ink"
-          />
-        ) : canChangeProperties ? (
-          <ChipInput
-            name={field}
-            label={label}
-            value={roles[field] ? [roles[field]] : []}
-            singleValue
-            disabled={roleUpdateOwner === recordIdentity}
-            onChange={(values) => void handleInlineRoleChange(field, values)}
-          />
-        ) : (
-          <PropertyText value={roles[field]} />
-        )}
-      </PropertyRow>
-    ),
-  }));
+  const emptyRoleLabel = "Не назначен";
+  const roleRows = TASK_ROLE_FIELDS.map(({ field, label }) => {
+    const change = roleChanges.get(field);
+    const pending = change !== undefined && "pendingValue" in change;
+    const visibleRole = pending ? change.pendingValue : roles[field];
+    const inlineError = change && "error" in change ? change.error : undefined;
+    const roleErrorId = inlineError ? `${errorId}-${field}` : undefined;
+    return {
+      inline: !isCompactPanelPreview || Boolean(visibleRole),
+      row: (
+        <PropertyRow key={field} label={label}>
+          {isEditing && !isReadOnly ? (
+            <input
+              name={field}
+              type="text"
+              aria-label={label}
+              aria-invalid={error?.field === field || undefined}
+              aria-describedby={error?.field === field ? errorId : undefined}
+              value={roles[field]}
+              disabled={saving || refreshing}
+              onChange={(event) => {
+                const value = event.target.value;
+                setRoles((current) => ({ ...current, [field]: value }));
+                if (error?.field === field) setError(null);
+              }}
+              className="property-field border-line! text-sm text-ink"
+            />
+          ) : canEditRolesInline ? (
+            <div className="w-full min-w-0" aria-busy={pending || undefined}>
+              <ChipInput
+                name={field}
+                label={label}
+                value={visibleRole ? [visibleRole] : []}
+                placeholder="Имя и Enter"
+                singleValue={{ emptyLabel: emptyRoleLabel, removeLabel: `Очистить роль «${label}»`, errorId: roleErrorId }}
+                disabled={pending || demoting || newVersionAvailable}
+                onChange={(values) => void handleInlineRoleChange(field, values)}
+              />
+              {inlineError && <p id={roleErrorId} role="alert" className="text-xs font-normal text-blocked wrap-anywhere">{inlineError}</p>}
+            </div>
+          ) : roles[field] ? (
+            <PropertyText value={roles[field]} />
+          ) : (
+            <span className="text-xs font-normal text-ink-3">{emptyRoleLabel}</span>
+          )}
+        </PropertyRow>
+      ),
+    };
+  });
   const hasCollapsedOptionalProps =
     isCompactPanelPreview && (!showTypeInline || !showMilestoneInline || !showParentInline || !showDependenciesInline ||
       roleRows.some(({ inline }) => !inline));
@@ -1999,7 +2032,7 @@ export default function TaskDetails({
     editActions
   ) : canEditPreview ? (
     <>
-      <button type="button" onClick={() => setMode("edit")} disabled={demoting} className={SECONDARY_BUTTON}>
+      <button type="button" onClick={startEditing} disabled={demoting || hasPendingRoleChange} className={SECONDARY_BUTTON}>
         <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
           <path d="M10.8 2.8 13.2 5.2 5.5 12.9 2.5 13.5l.6-3zM9.5 4.1l2.4 2.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
         </svg>

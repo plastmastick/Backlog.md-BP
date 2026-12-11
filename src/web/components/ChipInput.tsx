@@ -9,7 +9,7 @@ interface ChipInputProps {
   name: string;
   disabled?: boolean;
   suggestions?: string[];
-  singleValue?: boolean;
+  singleValue?: { emptyLabel: string; removeLabel: string; errorId?: string };
 }
 
 const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, label, name, disabled, suggestions, singleValue }) => {
@@ -62,10 +62,10 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
       e.preventDefault();
       e.stopPropagation();
       closeSuggestions();
-    } else if ((e.key === 'Enter' || e.key === ',') && inputValue.trim()) {
+    } else if ((e.key === 'Enter' || (!singleValue && e.key === ',')) && (singleValue || inputValue.trim())) {
       e.preventDefault();
       addValue(e.key === 'Enter' && activeSuggestion ? activeSuggestion : inputValue);
-    } else if (e.key === 'Backspace' && !inputValue && value.length > 0) {
+    } else if (!singleValue && e.key === 'Backspace' && !inputValue && value.length > 0) {
       onChange(value.slice(0, -1));
     }
   };
@@ -73,7 +73,7 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (disabled) return;
     const text = e.target.value;
-    if (text.endsWith(',')) {
+    if (!singleValue && text.endsWith(',')) {
       addValue(text.slice(0, -1));
     } else {
       setInputValue(text);
@@ -90,24 +90,27 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
   // A quiet field, as the property values beside it: its frame shows on hover and focus. The property list names it
   // on screen, so its own label is for screen readers only.
   return (
-    <div className="w-full">
+    <div className="w-full min-w-0">
       <label htmlFor={inputId} className="sr-only">
         {label || name}
       </label>
       <div className={`relative property-field py-0.5 focus-within:bg-surface ${disabled ? 'cursor-not-allowed opacity-60' : ''}`}>
         <div className="flex w-full flex-wrap items-center gap-1">
+          {singleValue && value.length === 0 && (
+            <span className="text-xs font-normal text-ink-3">{singleValue.emptyLabel}</span>
+          )}
           {value.map((item, index) => (
             <span
               key={index}
               className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-0.5 rounded-chip bg-surface-2 py-0.5 pr-0.5 pl-1.5 text-xs font-medium text-ink-2"
             >
-              <span className="truncate">{item}</span>
+              <span className={singleValue ? 'min-w-0 whitespace-pre-wrap wrap-anywhere' : 'truncate'}>{item}</span>
               {!disabled && (
                 <button
                   type="button"
                   onClick={() => removeChip(index)}
-                  className="rounded-[3px] p-0.5 text-ink-3 transition-colors duration-200 hover:bg-hover hover:text-ink focus-ring"
-                  aria-label={t('common.removeItem', { item })}
+                  className="shrink-0 rounded-[3px] p-0.5 text-ink-3 transition-colors duration-200 hover:bg-hover hover:text-ink focus-ring"
+                  aria-label={singleValue?.removeLabel ?? t('common.removeItem', { item })}
                 >
                   <svg className="size-3" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -124,13 +127,15 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
             aria-expanded={suggestions ? expanded : undefined}
             aria-controls={expanded ? listId : undefined}
             aria-activedescendant={activeSuggestion ? `${listId}-${activeIndex}` : undefined}
+            aria-invalid={singleValue?.errorId ? true : undefined}
+            aria-describedby={singleValue?.errorId}
             onFocus={() => setShowSuggestions(true)}
             onBlur={closeSuggestions}
             value={inputValue}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
-            placeholder={value.length === 0 ? placeholder : ''}
-            className="min-w-[2ch] flex-1 bg-transparent text-sm font-normal text-ink outline-none placeholder:font-mono placeholder:text-xs placeholder:text-ink-3"
+            placeholder={singleValue ? (disabled ? undefined : placeholder) : value.length === 0 ? placeholder : ''}
+            className={`${singleValue ? 'min-w-0 basis-28 grow' : 'min-w-[2ch] flex-1'} bg-transparent text-sm font-normal text-ink outline-none placeholder:font-mono placeholder:text-xs placeholder:text-ink-3`}
             disabled={disabled}
           />
         </div>

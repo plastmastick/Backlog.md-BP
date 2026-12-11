@@ -22,11 +22,12 @@ const empty: UuidTaskQueueStatus = {
 const createLabel = "Новая задача с UUID";
 const publishLabel = "Зафиксировать задачи";
 const candidate = "a".repeat(40);
-const projectId = "doc-source";
+const projectId = "example-project";
 const scope = `/projects/${projectId}`;
 const uuidEndpoint = `${scope}/api/uuid-tasks`;
 const config = {
-	projectName: "DocSource",
+	projectName: "Example project",
+	uuidTaskPublication: true,
 	statuses: ["To Do", "Done"],
 	labels: [],
 	dateFormat: "yyyy-mm-dd",
@@ -100,8 +101,8 @@ describe("UUID board flow", () => {
 		});
 	}
 
-	function renderApp({ isStatic = false, projectName = config.projectName } = {}) {
-		const projectConfig = { ...config, projectName };
+	function renderApp({ isStatic = false, uuidTaskPublication = true } = {}) {
+		const projectConfig = { ...config, uuidTaskPublication };
 		respond = (path) => {
 			const endpoint = new URL(path, window.location.origin).pathname;
 			if (endpoint === `${scope}/api/status`) return Response.json({ initialized: true });
@@ -144,7 +145,7 @@ describe("UUID board flow", () => {
 		await act(async () => setNativeInputValue(input, title));
 	}
 
-	it("makes UUID creation primary on the scoped DocSource board, but keeps normal creation on the list", async () => {
+	it("makes UUID creation primary on opted-in boards, but keeps normal creation on the list", async () => {
 		await renderApp();
 		const create = button(createLabel);
 		expect(create.classList.contains("bg-blue-700!")).toBe(true);
@@ -197,7 +198,7 @@ describe("UUID board flow", () => {
 		expect(button(`${publishLabel} (1)`).disabled).toBe(false);
 	});
 
-	it("leaves creation out of static exports of DocSource", async () => {
+	it("leaves creation out of static exports of an opted-in project", async () => {
 		await renderApp({ isStatic: true });
 		expect(namedButton(createLabel)).toBeUndefined();
 		expect(namedButton(publishLabel)).toBeUndefined();
@@ -205,8 +206,8 @@ describe("UUID board flow", () => {
 		expect(requests.some(({ path }) => path.includes("uuid-tasks"))).toBe(false);
 	});
 
-	it("preserves normal board controls in other projects", async () => {
-		await renderApp({ projectName: "Another project" });
+	it("preserves normal board controls without the opt-in", async () => {
+		await renderApp({ uuidTaskPublication: false });
 		expect(namedButton("New task")).toBeDefined();
 		expect(namedButton("Add task")).toBeDefined();
 		expect(namedButton(createLabel)).toBeUndefined();

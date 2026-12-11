@@ -1,5 +1,9 @@
 # Read This First
 
+Read the [CRM fork addendum](AGENTS.crm.md) alongside this file when developing,
+documenting, or releasing CRM extensions. Its documentation, work-tracking, and
+release rules take precedence for the fork.
+
 At the beginning of each conversation, read [MANIFESTO.md](MANIFESTO.md) in the
 repository root before doing anything else. It is the project's constitution: who
 Backlog.md serves, its core loop, source of truth, surface hierarchy, interface posture,
