@@ -79,6 +79,21 @@ export type TaskUpdateRequest = Omit<Partial<Task>, "milestone" | "dueDate" | "p
 	commentAuthor?: string;
 };
 
+export interface UuidTaskQueueStatus {
+	pendingCount: number;
+	busy: boolean;
+	publicationEnabled: boolean;
+	recovery: "none" | "unknown" | "local_apply_required";
+	retryCandidate: string | null;
+	recoveredFiles: { path: string; id: string }[];
+}
+
+export interface UuidTaskPublicationResult extends Omit<UuidTaskQueueStatus, "busy" | "publicationEnabled"> {
+	published: { uuid: string; id: string }[];
+	localApplied: boolean;
+	warning?: string;
+}
+
 export interface InitializationStatus {
 	initialized: boolean;
 	projectPath: string;
@@ -344,6 +359,58 @@ export class ApiClient {
 		return this.saveTask(`${API_BASE}/tasks`, {
 			method: "POST",
 			body: JSON.stringify(task),
+		});
+	}
+
+	private async uuidTaskRequest<T>(path: string, options: RequestInit): Promise<T> {
+		// A connection error does not mean a write (including a push) failed. Never replay a POST.
+		const response = await fetch(`${API_BASE}/uuid-tasks${path}`, {
+			mode: "same-origin",
+			redirect: "error",
+			cache: "no-store",
+			...options,
+		}).catch(() => {
+			throw new NetworkError("Could not reach the UUID task endpoint");
+		});
+		if (!response.ok) {
+			const data = await response.json().catch(() => undefined);
+			throw new ApiError(
+				typeof data?.message === "string" ? data.message : `HTTP ${response.status}`,
+				response.status,
+				typeof data?.code === "string" ? data.code : undefined,
+				data,
+			);
+		}
+		return response.json().catch(() => {
+			throw new NetworkError("Could not read the UUID task response");
+		});
+	}
+
+	async createUuidTask(task: Omit<Task, "id" | "createdDate">): Promise<{ id: string; path: string }> {
+		return this.uuidTaskRequest("", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(task),
+		});
+	}
+
+	async fetchUuidTaskStatus(signal?: AbortSignal): Promise<UuidTaskQueueStatus> {
+		return this.uuidTaskRequest("/status", { signal });
+	}
+
+	async publishUuidTasks(): Promise<UuidTaskPublicationResult> {
+		return this.uuidTaskRequest("/publish", { method: "POST" });
+	}
+
+	async recoverUuidTasks(): Promise<UuidTaskPublicationResult> {
+		return this.uuidTaskRequest("/recover", { method: "POST" });
+	}
+
+	async retryUuidTasks(expectedCandidate: string): Promise<UuidTaskPublicationResult> {
+		return this.uuidTaskRequest("/retry", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ expectedCandidate }),
 		});
 	}
 

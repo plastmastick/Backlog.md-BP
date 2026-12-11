@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, rename as moveFile, readFile, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import {
@@ -57,6 +58,8 @@ import { generateNextDecisionId, generateNextDocId } from "../utils/id-generator
 import { createMilestoneFilterValueResolver } from "../utils/milestone-filter.ts";
 import {
 	buildGlobPattern,
+	DRAFT_PREFIX,
+	extractAnyPrefix,
 	extractIdFromFilename,
 	generateNextId as generateNextPrefixedId,
 	generateNextSubtaskId,
@@ -83,6 +86,7 @@ import {
 	stringArraysEqual,
 	validateDependencies,
 } from "../utils/task-builders.ts";
+import { isNumericTaskId } from "../utils/task-id.ts";
 import {
 	documentationEntryNamesFile,
 	formatDocumentationReferencesMessage,
@@ -131,6 +135,9 @@ import {
 	getBranchHistoryCutoff,
 	getTaskLoadingMessage,
 } from "./task-loader.ts";
+import { isUuidTaskReference, writeUuidTask } from "./uuid-task-queue.ts";
+
+export { UuidTaskWriteError } from "./uuid-task-queue.ts";
 
 interface BlessedScreen {
 	program: {
@@ -366,6 +373,11 @@ function formatMissingDependenciesError(invalid: string[]): Error {
 	return new Error(
 		`The following dependencies do not exist: ${invalid.join(", ")}. Please create these tasks first or verify the IDs. ${LOCAL_TASK_LOOKUP_HINT}`,
 	);
+}
+
+function requireTaskCreateTitle(title: string): string {
+	if (!title?.trim()) throw new Error("Title is required to create a task.");
+	return title.trim();
 }
 
 /**
@@ -2166,20 +2178,13 @@ export class Core {
 		return { indexRestored, workingPathRestored };
 	}
 
-	async createTaskFromInput(input: TaskCreateInput, autoCommit?: boolean): Promise<{ task: Task; filePath?: string }> {
-		if (!input.title || input.title.trim().length === 0) {
-			throw new Error("Title is required to create a task.");
-		}
+	private async buildTaskFromInput(input: TaskCreateInput): Promise<Task> {
+		const title = requireTaskCreateTitle(input.title);
 		const roles = normalizeTaskRoles(input);
 		assertSectionInputsSafe(input);
 
-		// Determine if this is a draft BEFORE generating the ID
 		const requestedStatus = input.status?.trim();
 		const isDraft = requestedStatus?.toLowerCase() === "draft";
-		const requestedParentTaskId = input.parentTaskId?.trim();
-
-		// Generate ID with appropriate entity type - drafts get DRAFT-X, tasks get TASK-X
-		const entityType = isDraft ? EntityType.Draft : EntityType.Task;
 
 		const normalizedLabels = normalizeStringList(input.labels) ?? [];
 		const normalizedAssignees = normalizeStringList(input.assignee) ?? [];
@@ -2229,77 +2234,66 @@ export class Core {
 		// assignee replaces it entirely, and an explicit empty list means "unassigned".
 		const resolvedAssignees =
 			input.assignee === undefined ? (normalizeStringList(config?.defaultAssignee) ?? []) : normalizedAssignees;
+		return {
+			id: "",
+			title,
+			status: resolvedStatus,
+			assignee: resolvedAssignees,
+			...roles,
+			labels: normalizedLabels,
+			dependencies: normalizedDependencies,
+			references: normalizedReferences,
+			documentation: normalizedDocumentation,
+			modifiedFiles: normalizedModifiedFiles,
+			rawContent: input.rawContent ?? "",
+			createdDate,
+			...(dueDate && { dueDate }),
+			...(input.parentTaskId?.trim() && { parentTaskId: input.parentTaskId.trim() }),
+			...(priority && { priority }),
+			...(type && { type }),
+			...(project && { project }),
+			...(typeof input.ordinal === "number" && { ordinal: input.ordinal }),
+			...(typeof input.milestone === "string" && input.milestone.trim() && { milestone: input.milestone.trim() }),
+			...(typeof input.description === "string" && { description: input.description }),
+			...(typeof input.implementationPlan === "string" && { implementationPlan: input.implementationPlan }),
+			...(typeof input.implementationNotes === "string" && { implementationNotes: input.implementationNotes }),
+			...(typeof input.finalSummary === "string" && { finalSummary: input.finalSummary }),
+			...(acceptanceCriteriaItems.length > 0 && { acceptanceCriteriaItems }),
+			...(definitionOfDoneItems && definitionOfDoneItems.length > 0 && { definitionOfDoneItems }),
+		};
+	}
+
+	private async resolveCreateDependencies(task: Task): Promise<string[]> {
+		const { valid, invalid } = await validateDependencies(task.dependencies, this, task);
+		if (invalid.length > 0) {
+			throw formatMissingDependenciesError(invalid);
+		}
+		return valid;
+	}
+
+	async createTaskFromInput(input: TaskCreateInput, autoCommit?: boolean): Promise<{ task: Task; filePath?: string }> {
+		const task = await this.buildTaskFromInput(input);
+		const isDraft = input.status?.trim().toLowerCase() === "draft";
+		const entityType = isDraft ? EntityType.Draft : EntityType.Task;
 		const autoCommitEnabled = await this.shouldAutoCommit(autoCommit);
 
-		const { task, write } = await this.withCreateLock(async () => {
-			const parentTaskId = requestedParentTaskId
-				? await this.resolveParentTaskIdForCreate(requestedParentTaskId)
-				: undefined;
-			const id = await this.generateNextId(entityType, isDraft ? undefined : parentTaskId);
+		const write = await this.withCreateLock(async (): Promise<CreatedTaskWrite> => {
+			if (task.parentTaskId) {
+				task.parentTaskId = await this.resolveParentTaskIdForCreate(task.parentTaskId);
+			}
+			task.id = await this.generateNextId(entityType, isDraft ? undefined : task.parentTaskId);
 			// Validated inside the create lock, against the allocated identity: a record can hold a
 			// dangling dependency on exactly this not-yet-existing ID, so materializing it with a
 			// dependency pointing back would store a cycle that no later edit could have created.
-			const { valid: validDependencies, invalid: invalidDependencies } = await validateDependencies(
-				normalizedDependencies,
-				this,
-				{
-					id,
-					title: input.title.trim(),
-					status: resolvedStatus,
-					assignee: [],
-					createdDate,
-					labels: [],
-					dependencies: [],
-				},
-			);
-			if (invalidDependencies.length > 0) {
-				throw formatMissingDependenciesError(invalidDependencies);
-			}
-			const ordinal = await this.resolveCreateOrdinal(input.ordinal, isDraft);
-			const task: Task = {
-				id,
-				title: input.title.trim(),
-				status: resolvedStatus,
-				assignee: resolvedAssignees,
-				...roles,
-				labels: normalizedLabels,
-				dependencies: validDependencies,
-				references: normalizedReferences,
-				documentation: normalizedDocumentation,
-				modifiedFiles: normalizedModifiedFiles,
-				rawContent: input.rawContent ?? "",
-				createdDate,
-				...(dueDate && { dueDate }),
-				...(parentTaskId && { parentTaskId }),
-				...(priority && { priority }),
-				...(type && { type }),
-				...(project && { project }),
-				...(typeof ordinal === "number" && { ordinal }),
-				...(typeof input.milestone === "string" &&
-					input.milestone.trim().length > 0 && {
-						milestone: input.milestone.trim(),
-					}),
-				...(typeof input.description === "string" && { description: input.description }),
-				...(typeof input.implementationPlan === "string" && { implementationPlan: input.implementationPlan }),
-				...(typeof input.implementationNotes === "string" && { implementationNotes: input.implementationNotes }),
-				...(typeof input.finalSummary === "string" && { finalSummary: input.finalSummary }),
-				...(acceptanceCriteriaItems.length > 0 && { acceptanceCriteriaItems }),
-				...(definitionOfDoneItems && definitionOfDoneItems.length > 0 && { definitionOfDoneItems }),
-			};
+			task.dependencies = await this.resolveCreateDependencies(task);
+			const ordinal = await this.resolveCreateOrdinal(task.ordinal, isDraft);
+			if (ordinal !== undefined) task.ordinal = ordinal;
 
 			const targetPath = await this.fs.getTaskWritePath(task, isDraft);
 			const previousIndexEntries = autoCommitEnabled ? await this.git.getIndexEntries(targetPath) : undefined;
 			const filePath = await this.writePreparedTask(task, isDraft);
 			const createdContent = await readFile(filePath);
-			const write: CreatedTaskWrite = {
-				filePath,
-				createdContent,
-				previousIndexEntries,
-			};
-			return {
-				task,
-				write,
-			};
+			return { filePath, createdContent, previousIndexEntries };
 		});
 
 		try {
@@ -2327,6 +2321,38 @@ export class Core {
 			}
 			throw error;
 		}
+	}
+
+	async createUuidTaskFromInput(input: TaskCreateInput): Promise<{ id: string; path: string }> {
+		return await this.createUuidTask(await this.buildTaskFromInput(input));
+	}
+
+	/** Enqueue a prepared task under a new temporary ID, without writing to the task book or Git. */
+	async createUuidTask(task: Task): Promise<{ id: string; path: string }> {
+		if (task.parentTaskId || task.subtasks?.length) {
+			throw new Error("UUID task creation does not support subtasks or parent tasks.");
+		}
+		if (task.status.trim().toLowerCase() === "draft") {
+			throw new Error("UUID task creation does not support drafts or status Draft.");
+		}
+		if (
+			[...(task.dependencies ?? []), ...(task.references ?? []), ...(task.documentation ?? [])].some(
+				isUuidTaskReference,
+			)
+		) {
+			throw new Error("UUID tasks cannot link to unpublished UUID cards in task fields.");
+		}
+
+		const title = requireTaskCreateTitle(task.title);
+		assertSectionInputsSafe(task);
+		const queuedTask = { ...task, ...normalizeTaskRoles(task), title, id: `TASK-${randomUUID()}` };
+		queuedTask.dependencies = await this.resolveCreateDependencies(queuedTask);
+		if (queuedTask.dependencies.some((id) => !isNumericTaskId(id) || extractAnyPrefix(id) === DRAFT_PREFIX)) {
+			throw new Error("UUID task dependencies must name existing numeric tasks, not drafts or legacy IDs.");
+		}
+		const ordinal = await this.resolveCreateOrdinal(queuedTask.ordinal, false);
+		if (ordinal !== undefined) queuedTask.ordinal = ordinal;
+		return await writeUuidTask(this.fs.rootDir, queuedTask);
 	}
 
 	/**

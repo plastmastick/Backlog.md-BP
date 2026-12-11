@@ -34,6 +34,7 @@ interface Props {
   availableTasks?: Task[]; // Shared task corpus for dependency selection
   onNavigateToTask?: (task: Task) => void; // Opens another task, preserving close/back context
   isDraftMode?: boolean; // Whether creating a draft
+  isUuidMode?: boolean;
   availableMilestones?: string[];
   availablePriorities?: string[];
   availableTypes?: string[];
@@ -218,6 +219,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
   milestoneEntities,
   archivedMilestoneEntities,
   isDraftMode,
+  isUuidMode,
   definitionOfDoneDefaults,
   defaultAssignee,
   dateFormat,
@@ -923,9 +925,11 @@ export const TaskDetailsModal: React.FC<Props> = ({
     } catch (err) {
       if (err instanceof NetworkError) {
         setSaveError({
-          message: isCreateMode
-            ? "Ответ о сохранении не получен. Если карточка появилась в списке, откройте её и проверьте данные перед повтором."
-            : "Ответ о сохранении не получен. Перед повтором откройте карточку заново и проверьте, сохранились ли изменения.",
+          message: isUuidMode
+            ? "Ответ о сохранении не получен. Перед повтором проверьте, появилась ли карточка в backlog/task-uuid/."
+            : isCreateMode
+              ? "Ответ о сохранении не получен. Если карточка появилась в списке, откройте её и проверьте данные перед повтором."
+              : "Ответ о сохранении не получен. Перед повтором откройте карточку заново и проверьте, сохранились ли изменения.",
         });
         return;
       }
@@ -1228,7 +1232,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
         refreshAfterCommentChange();
         onClose();
       }}
-      title={isCreateMode ? (isDraftMode ? "Create New Draft" : "Create New Task") : `${displayId} — ${task.title}`}
+      title={isCreateMode ? (isUuidMode ? "Новая задача с UUID" : isDraftMode ? "Create New Draft" : "Create New Task") : `${displayId} — ${task.title}`}
       maxWidthClass="max-w-5xl"
       disableEscapeClose={mode === "edit" || mode === "create" || demoting}
       actions={

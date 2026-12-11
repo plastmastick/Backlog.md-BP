@@ -196,7 +196,7 @@ const canonicalizeMilestone = (value: string | null | undefined, aliasMap?: Map<
  */
 type TaskModalState =
   | { kind: 'closed' }
-  | { kind: 'create'; isDraft: boolean }
+  | { kind: 'create'; isDraft: boolean; uuid?: boolean }
   | {
       kind: 'detail';
       session: number;
@@ -237,6 +237,8 @@ function AppContent() {
   const editingTask = modal.kind === 'detail' ? modal.value : null;
   const showModal = modal.kind === 'create' || (modal.kind === 'detail' && modal.value !== null);
   const isDraftMode = modal.kind === 'closed' ? false : modal.isDraft;
+  const isUuidMode = modal.kind === 'create' && modal.uuid === true;
+  const [uuidQueueRevision, setUuidQueueRevision] = useState(0);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [availableLabels, setAvailableLabels] = useState<string[]>([]);
   const [projectName, setProjectName] = useState<string>('');
@@ -247,7 +249,7 @@ function AppContent() {
   const [milestoneEntities, setMilestoneEntities] = useState<Milestone[]>([]);
   const [archivedMilestones, setArchivedMilestones] = useState<Milestone[]>([]);
   const [showSuccessToast, setShowSuccessToast] = useState(false);
-  const [taskConfirmation, setTaskConfirmation] = useState<{task: Task, isDraft: boolean} | null>(null);
+  const [taskConfirmation, setTaskConfirmation] = useState<string | null>(null);
   const [dependencyCleanupNotice, setDependencyCleanupNotice] = useState<string | null>(null);
   const dependencyCleanupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   
@@ -516,6 +518,10 @@ function AppContent() {
 
   const handleNewTask = () => {
     setModal({ kind: 'create', isDraft: false });
+  };
+
+  const handleNewUuidTask = () => {
+    setModal({ kind: 'create', isDraft: false, uuid: true });
   };
 
   const handleNewDraft = () => {
@@ -857,10 +863,18 @@ function AppContent() {
       const finalTaskData = isDraftMode
         ? { ...taskData, status: 'Draft' }
         : taskData;
-      const createdTask = await apiClient.createTask(finalTaskData as Omit<Task, "id" | "createdDate">);
-
-      // Show task creation confirmation
-      setTaskConfirmation({ task: createdTask, isDraft: isDraftMode });
+      const input = finalTaskData as Omit<Task, 'id' | 'createdDate'>;
+      if (isUuidMode) {
+        try {
+          const { id } = await apiClient.createUuidTask(input);
+          setTaskConfirmation(`Задача создана локально. Временный ID: ${id}`);
+        } finally {
+          setUuidQueueRevision(revision => revision + 1);
+        }
+      } else {
+        const createdTask = await apiClient.createTask(input);
+        setTaskConfirmation(`${isDraftMode ? 'Draft' : 'Task'} "${createdTask.title}" created successfully! (${createdTask.id.replace('task-', '')})`);
+      }
 
       // Auto-dismiss after 4 seconds
       setTimeout(() => {
@@ -868,7 +882,7 @@ function AppContent() {
       }, 4000);
     }
     handleCloseModal();
-    await refreshData();
+    if (!isUuidMode) await refreshData();
   };
 
   // Archiving and demoting vacate the task ID, so any dependent that referenced it was changed
@@ -937,6 +951,8 @@ function AppContent() {
     <BoardPage
       onEditTask={handleEditTask}
       onNewTask={handleNewTask}
+      onNewUuidTask={handleNewUuidTask}
+      uuidQueueRevision={uuidQueueRevision}
       tasks={kanbanTasks}
       onRefreshData={refreshData}
 	  onTasksUpdated={applyReorderedTasks}
@@ -1086,6 +1102,7 @@ function AppContent() {
         milestoneEntities={milestoneEntities}
         archivedMilestoneEntities={archivedMilestones}
         isDraftMode={isDraftMode}
+        isUuidMode={isUuidMode}
         definitionOfDoneDefaults={config?.definitionOfDone ?? []}
         defaultAssignee={config?.defaultAssignee}
         dateFormat={config?.dateFormat}
@@ -1101,7 +1118,7 @@ function AppContent() {
       {/* Task Creation Confirmation Toast */}
       {taskConfirmation && (
         <SuccessToast
-          message={`${taskConfirmation.isDraft ? 'Draft' : 'Task'} "${taskConfirmation.task.title}" created successfully! (${taskConfirmation.task.id.replace('task-', '')})`}
+          message={taskConfirmation}
           onDismiss={() => setTaskConfirmation(null)}
           icon={
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

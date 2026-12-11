@@ -14,10 +14,13 @@ import { BoardLoadingSkeleton } from './BoardLoadingSkeleton';
 import CleanupModal from './CleanupModal';
 import LabelFilterDropdown from './LabelFilterDropdown';
 import { SuccessToast } from './SuccessToast';
+import UuidTaskControls from './UuidTaskControls';
 
 interface BoardProps {
   onEditTask: (task: Task) => void;
   onNewTask: () => void;
+  onNewUuidTask?: () => void;
+  uuidQueueRevision?: number;
   highlightTaskId?: string | null;
   tasks: Task[];
   onRefreshData?: () => Promise<void>;
@@ -55,6 +58,8 @@ const BOARD_FILTER_BUTTON_CLASS =
 const Board: React.FC<BoardProps> = ({
   onEditTask,
   onNewTask,
+  onNewUuidTask,
+  uuidQueueRevision = 0,
   highlightTaskId,
   tasks,
   onRefreshData,
@@ -649,6 +654,16 @@ const Board: React.FC<BoardProps> = ({
     onSelectionDragChange: setIsSelectionDragging,
   };
 
+  const newTaskButton = (
+    <button
+      type="button"
+      className="inline-flex items-center px-4 py-2 bg-blue-500 dark:bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-600 dark:hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-400 dark:focus:ring-blue-500 focus:ring-offset-gray-800 transition-colors duration-200"
+      onClick={onNewTask}
+    >
+      + New Task
+    </button>
+  );
+
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape already clears the selection for keyboard users.
     <div
@@ -663,14 +678,13 @@ const Board: React.FC<BoardProps> = ({
         </div>
       )}
       <div className="mb-6 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100 transition-colors duration-200">Kanban Board</h2>
-          <button
-            className="inline-flex items-center px-4 py-2 bg-blue-500 dark:bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-600 dark:hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-400 dark:focus:ring-blue-500 dark:focus:ring-offset-gray-800 transition-colors duration-200"
-            onClick={onNewTask}
-          >
-            + New Task
-          </button>
+          {onNewUuidTask ? (
+            <UuidTaskControls onNewUuidTask={onNewUuidTask} queueRevision={uuidQueueRevision} onLocalApplied={onRefreshData}>
+              {newTaskButton}
+            </UuidTaskControls>
+          ) : newTaskButton}
         </div>
         {selectedTaskIds.length > 0 && (
           <div

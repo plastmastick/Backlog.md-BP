@@ -2343,6 +2343,7 @@ ${description || `Milestone: ${title}`}`,
 			...config,
 			...(this.configSource === "root" ? { backlogDirectory: this.resolvedBacklogDirName } : {}),
 			definitionOfDone: this.normalizeDefinitionOfDone(config.definitionOfDone),
+			uuidTaskPublication: config.uuidTaskPublication === true,
 		};
 		if (this.configSource === "folder") {
 			delete normalizedConfig.backlogDirectory;
@@ -2388,6 +2389,7 @@ ${description || `Milestone: ${title}`}`,
 		config.projects = parseListValue("projects");
 		config.defaultAssignee = parseListValue("default_assignee");
 		const lines = content.split("\n");
+		let seenUuidTaskPublication = false;
 
 		for (const line of lines) {
 			const trimmed = line.trim();
@@ -2434,6 +2436,13 @@ ${description || `Milestone: ${title}`}`,
 					break;
 				case "remote_operations":
 					config.remoteOperations = value.toLowerCase() === "true";
+					break;
+				case "uuid_task_publication":
+					// Only an unambiguous, top-level boolean can opt in.
+					if (line === line.trimStart()) {
+						config.uuidTaskPublication = !seenUuidTaskPublication && /^true(?:\s+#.*)?$/i.test(value);
+						seenUuidTaskPublication = true;
+					}
 					break;
 				case "auto_commit":
 					config.autoCommit = value.toLowerCase() === "true";
@@ -2487,6 +2496,7 @@ ${description || `Milestone: ${title}`}`,
 			hideEmptyColumns: config.hideEmptyColumns,
 			defaultPort: config.defaultPort,
 			remoteOperations: config.remoteOperations,
+			uuidTaskPublication: config.uuidTaskPublication ?? false,
 			autoCommit: config.autoCommit,
 			filesystemOnly: config.filesystemOnly,
 			zeroPaddedIds: config.zeroPaddedIds,
@@ -2538,6 +2548,8 @@ ${description || `Milestone: ${title}`}`,
 			...(config.onStatusChange ? [`onStatusChange: '${config.onStatusChange}'`] : []),
 			...(config.prefixes?.task ? [`task_prefix: "${config.prefixes.task}"`] : []),
 			...(config.backlogDirectory ? [`backlog_directory: "${config.backlogDirectory}"`] : []),
+			// Always write the explicit value, so another serialized field cannot introduce the opt-in.
+			`uuid_task_publication: ${config.uuidTaskPublication === true}`,
 		];
 
 		return `${lines.join("\n")}\n`;

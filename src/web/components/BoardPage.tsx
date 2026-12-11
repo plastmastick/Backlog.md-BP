@@ -10,6 +10,8 @@ import { type LaneMode } from '../lib/lanes';
 interface BoardPageProps {
 	onEditTask: (task: Task) => void;
 	onNewTask: () => void;
+	onNewUuidTask?: () => void;
+	uuidQueueRevision?: number;
 	tasks: Task[];
 	onRefreshData?: () => Promise<void>;
 	onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
@@ -31,6 +33,8 @@ interface BoardPageProps {
 export default function BoardPage({
 	onEditTask,
 	onNewTask,
+	onNewUuidTask,
+	uuidQueueRevision,
 	tasks,
 	onRefreshData,
 	onTasksUpdated,
@@ -193,6 +197,8 @@ export default function BoardPage({
 			<Board
 				onEditTask={handleEditTask}
 				onNewTask={onNewTask}
+				onNewUuidTask={onNewUuidTask}
+				uuidQueueRevision={uuidQueueRevision}
 				highlightTaskId={highlightTaskId}
 				tasks={tasks}
 				onRefreshData={onRefreshData}

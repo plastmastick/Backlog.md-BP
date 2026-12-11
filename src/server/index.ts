@@ -2,12 +2,19 @@ import net from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { DEFAULT_STATUSES } from "../constants/index.ts";
-import { CONTENT_RECORD_WORDS, Core, formatCleanupResult, RecordRefusedError } from "../core/backlog.ts";
+import {
+	CONTENT_RECORD_WORDS,
+	Core,
+	formatCleanupResult,
+	RecordRefusedError,
+	UuidTaskWriteError,
+} from "../core/backlog.ts";
 import type { ContentStore } from "../core/content-store.ts";
 import { initializeProject } from "../core/init.ts";
 import type { SearchService } from "../core/search-service.ts";
 import { getTaskStatistics } from "../core/statistics.ts";
 import { loadTaskDetail } from "../core/task-detail.ts";
+import { UuidPublicationError, UuidTaskPublisher } from "../core/uuid-task-publication.ts";
 import { isCreateLockError, isTaskLockError } from "../file-system/operations.ts";
 import { BacklogToolError } from "../mcp/errors/mcp-errors.ts";
 import { MilestoneHandlers } from "../mcp/tools/milestones/handlers.ts";
@@ -18,6 +25,7 @@ import {
 	type SearchPriorityFilter,
 	type SearchResultType,
 	type Task,
+	type TaskCreateInput,
 	type TaskRoles,
 	type TaskUpdateInput,
 } from "../types/index.ts";
@@ -115,6 +123,12 @@ class DocumentPayloadValidationError extends Error {
 		super(message);
 		this.name = "DocumentPayloadValidationError";
 	}
+}
+
+type UuidTaskOperation = "create" | "status" | "publish" | "recover" | "retry";
+
+function uuidTaskError(status: number, code: string, message: string, details?: { field: string }): Response {
+	return Response.json({ code, message, ...details }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
 function parseDocumentType(value: unknown): Document["type"] | undefined {
@@ -262,6 +276,7 @@ export async function findNextAvailablePort(startPort: number, maxPort = MAX_POR
 
 export class BacklogServer {
 	private core: Core;
+	private readonly uuidPublisher: UuidTaskPublisher;
 	private server: Server<unknown> | null = null;
 	private runtimeWorkingDirectory: string | null = null;
 	private projectName = "Untitled Project";
@@ -278,6 +293,7 @@ export class BacklogServer {
 
 	constructor(projectPath: string) {
 		this.core = new Core(projectPath, { enableWatchers: true });
+		this.uuidPublisher = new UuidTaskPublisher(this.core.filesystem.rootDir);
 	}
 
 	private async resolveMilestoneInput(milestone: string): Promise<string> {
@@ -438,6 +454,21 @@ export class BacklogServer {
 					"/api/tasks": {
 						GET: async (req: Request) => await this.handleListTasks(req),
 						POST: async (req: Request) => await this.handleCreateTask(req),
+					},
+					"/api/uuid-tasks": {
+						POST: (req: Request, server: Server<unknown>) => this.handleUuidTask(req, server, "create"),
+					},
+					"/api/uuid-tasks/status": {
+						GET: (req: Request, server: Server<unknown>) => this.handleUuidTask(req, server, "status"),
+					},
+					"/api/uuid-tasks/publish": {
+						POST: (req: Request, server: Server<unknown>) => this.handleUuidTask(req, server, "publish"),
+					},
+					"/api/uuid-tasks/recover": {
+						POST: (req: Request, server: Server<unknown>) => this.handleUuidTask(req, server, "recover"),
+					},
+					"/api/uuid-tasks/retry": {
+						POST: (req: Request, server: Server<unknown>) => this.handleUuidTask(req, server, "retry"),
 					},
 					"/api/task/:id": {
 						GET: async (req: Request & { params: { id: string } }) => await this.handleGetTask(req.params.id),
@@ -992,14 +1023,116 @@ export class BacklogServer {
 		}
 	}
 
-	private async handleCreateTask(req: Request): Promise<Response> {
-		const payload = await req.json();
+	private uuidTaskOrigin(req: Request, server: Server<unknown>): string | null {
+		// Use Bun's actual listener and TCP peer, not the Host or proxy headers alone.
+		const peer = server.requestIP(req)?.address;
+		if (
+			server !== this.server ||
+			server.hostname !== BROWSER_HOST ||
+			!peer ||
+			!net.isIPv4(peer) ||
+			!peer.startsWith("127.")
+		) {
+			return null;
+		}
+		const host = req.headers.get("host")?.toLowerCase();
+		const portSuffix = server.port === 80 ? "" : `:${server.port}`;
+		if (host !== `${BROWSER_HOST}${portSuffix}` && host !== `localhost${portSuffix}`) return null;
+		const origin = `http://${host}`;
+		return new URL(req.url).origin === origin ? origin : null;
+	}
+
+	private async readUuidPublicationOptIn(): Promise<boolean> {
+		// Authorization must not use the watcher's last known good config after revocation or a read error.
+		try {
+			const filesystem = this.core.filesystem;
+			const content = await Bun.file(filesystem.configFilePath).text();
+			return filesystem.parseConfig(content).uuidTaskPublication === true;
+		} catch {
+			return false;
+		}
+	}
+
+	private async handleUuidTask(req: Request, server: Server<unknown>, operation: UuidTaskOperation): Promise<Response> {
+		try {
+			const isStatus = operation === "status";
+			if (req.method !== (isStatus ? "GET" : "POST")) {
+				return uuidTaskError(405, "method_not_allowed", "Unsupported method for this UUID task operation.");
+			}
+			const origin = this.uuidTaskOrigin(req, server);
+			if (!origin) return uuidTaskError(403, "loopback_required", "Open the board on its local loopback address.");
+			if (!isStatus && req.headers.get("origin") !== origin) {
+				return uuidTaskError(403, "same_origin_required", "UUID task changes require the board's own origin.");
+			}
+			if (new URL(req.url).search || ((isStatus || operation === "publish" || operation === "recover") && req.body)) {
+				return uuidTaskError(400, "invalid_request", "Unexpected query parameters or request body.");
+			}
+			if (operation === "create") return await this.handleCreateTask(req, true);
+
+			const publicationEnabled = await this.readUuidPublicationOptIn();
+			if (isStatus) {
+				const status = await this.uuidPublisher.status();
+				return Response.json({ ...status, publicationEnabled }, { headers: { "Cache-Control": "no-store" } });
+			}
+			if (!publicationEnabled) {
+				return uuidTaskError(403, "publication_disabled", "Enable uuid_task_publication in the project configuration.");
+			}
+
+			let result: Awaited<ReturnType<UuidTaskPublisher["publish"]>>;
+			if (operation === "retry") {
+				const input: unknown = await req.json().catch(() => null);
+				if (
+					typeof input !== "object" ||
+					input === null ||
+					Object.keys(input).length !== 1 ||
+					!("expectedCandidate" in input) ||
+					typeof input.expectedCandidate !== "string" ||
+					!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.expectedCandidate)
+				) {
+					return uuidTaskError(400, "invalid_candidate", "Supply the exact candidate SHA from the publication status.");
+				}
+				server.timeout(req, 0);
+				result = await this.uuidPublisher.retry(input.expectedCandidate);
+			} else {
+				server.timeout(req, 0);
+				result = await this.uuidPublisher[operation]();
+			}
+			if (result.localApplied && result.published.length > 0) {
+				// Reload the working copy before the initiating tab (and other clients) reads the board.
+				// A cache failure must not turn a confirmed publication into an HTTP failure.
+				try {
+					await this.contentStore?.refreshLocalTaskCorpus();
+				} catch {
+					result = { ...result, warning: result.warning ?? "The tasks were published. Reload the board to see them." };
+				}
+				this.broadcastDataUpdated();
+			}
+			return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+		} catch (error) {
+			if (error instanceof UuidPublicationError) return uuidTaskError(error.status, error.code, error.message);
+			return uuidTaskError(
+				500,
+				"uuid_operation_failed",
+				"The UUID task operation failed. Check the queue before retrying.",
+			);
+		}
+	}
+
+	private async handleCreateTask(req: Request, uuid = false): Promise<Response> {
+		const invalid = (message: string, details?: { field: string }) =>
+			uuid
+				? uuidTaskError(400, "invalid_task", message, details)
+				: Response.json({ error: message, ...details }, { status: 400 });
+		const payload = uuid ? await req.json().catch(() => null) : await req.json();
+		if (uuid && (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.hasOwn(payload, "id"))) {
+			return invalid("Supply a JSON task object without an id.");
+		}
 
 		if (!payload || typeof payload.title !== "string" || payload.title.trim().length === 0) {
-			return Response.json({ error: "Title is required" }, { status: 400 });
+			return invalid("Title is required");
 		}
 		const dueDate = parseDueDatePayload(payload.dueDate, false);
-		if (!dueDate.ok) return Response.json({ error: dueDate.error }, { status: 400 });
+		if (!dueDate.ok) return invalid(dueDate.error);
 
 		const acceptanceCriteria = Array.isArray(payload.acceptanceCriteriaItems)
 			? payload.acceptanceCriteriaItems
@@ -1020,7 +1153,7 @@ export class BacklogServer {
 			const milestone =
 				typeof payload.milestone === "string" ? await this.resolveMilestoneInput(payload.milestone) : undefined;
 
-			const { task: createdTask } = await this.core.createTaskFromInput({
+			const input: TaskCreateInput = {
 				title: payload.title,
 				dueDate: dueDate.value ?? undefined,
 				description: payload.description,
@@ -1042,18 +1175,28 @@ export class BacklogServer {
 				acceptanceCriteria,
 				definitionOfDoneAdd,
 				disableDefinitionOfDoneDefaults,
-			});
+			};
+			if (uuid) {
+				const created = await this.core.createUuidTaskFromInput(input);
+				return Response.json(created, { status: 201, headers: { "Cache-Control": "no-store" } });
+			}
+			const { task: createdTask } = await this.core.createTaskFromInput(input);
 			return Response.json(withTaskRoles(createdTask), { status: 201 });
 		} catch (error) {
 			if (error instanceof InvalidTaskRoleError) {
-				return Response.json({ error: error.message, field: error.field }, { status: 400 });
+				return invalid(error.message, { field: error.field });
+			}
+			if (uuid && error instanceof UuidTaskWriteError) {
+				return uuidTaskError(500, "uuid_write_failed", "Could not save the UUID task in the local queue.");
 			}
 			if (isCreateLockError(error)) {
 				const message = error instanceof Error ? error.message : "Failed to create task";
-				return Response.json({ error: message }, { status: 409 });
+				return uuid
+					? uuidTaskError(409, "create_lock_busy", message)
+					: Response.json({ error: message }, { status: 409 });
 			}
 			const message = formatErrorForWeb(error instanceof Error ? error.message : "Failed to create task");
-			return Response.json({ error: message }, { status: 400 });
+			return invalid(message);
 		}
 	}
 
@@ -1568,6 +1711,8 @@ export class BacklogServer {
 			}
 
 			// Save configuration
+			// The ordinary settings endpoint is not an authorization surface for Git publication.
+			updatedConfig.uuidTaskPublication = await this.readUuidPublicationOptIn();
 			await this.core.filesystem.saveConfig(updatedConfig);
 
 			// Update local project name if changed
