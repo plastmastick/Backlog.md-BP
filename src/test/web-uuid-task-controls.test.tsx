@@ -53,9 +53,7 @@ describe("UUID board controls", () => {
 	function render(queueRevision = 0) {
 		return act(async () => {
 			root.render(
-				<UuidTaskControls onNewUuidTask={onNew} queueRevision={queueRevision} onLocalApplied={onLocalApplied}>
-					<button type="button">New Task</button>
-				</UuidTaskControls>,
+				<UuidTaskControls onNewUuidTask={onNew} queueRevision={queueRevision} onLocalApplied={onLocalApplied} />,
 			);
 		});
 	}
@@ -70,10 +68,12 @@ describe("UUID board controls", () => {
 		await act(async () => button(label).click());
 	}
 
-	it("keeps creation separate, reads after local creation and polls the visible board for CLI changes", async () => {
+	it("uses a blue UUID create button and polls the visible board for CLI changes", async () => {
 		await render();
 		const create = button("Новая задача с UUID");
-		expect(button("New Task").parentElement).toBe(create.parentElement);
+		expect(create.classList.contains("bg-blue-500")).toBe(true);
+		expect(create.classList.contains("dark:bg-blue-600")).toBe(true);
+		expect(node.textContent).not.toContain("New Task");
 		expect(button("Зафиксировать задачи (0)").disabled).toBe(true);
 		await click("Новая задача с UUID");
 		expect(onNew).toHaveBeenCalledTimes(1);

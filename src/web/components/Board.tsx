@@ -681,9 +681,7 @@ const Board: React.FC<BoardProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100 transition-colors duration-200">Kanban Board</h2>
           {onNewUuidTask ? (
-            <UuidTaskControls onNewUuidTask={onNewUuidTask} queueRevision={uuidQueueRevision} onLocalApplied={onRefreshData}>
-              {newTaskButton}
-            </UuidTaskControls>
+            <UuidTaskControls onNewUuidTask={onNewUuidTask} queueRevision={uuidQueueRevision} onLocalApplied={onRefreshData} />
           ) : newTaskButton}
         </div>
         {selectedTaskIds.length > 0 && (

@@ -1,20 +1,21 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiClient, type UuidTaskPublicationResult, type UuidTaskQueueStatus } from "../lib/api";
 
 const POLL_INTERVAL_MS = 4_000;
+const CREATE_BUTTON_CLASS =
+	"inline-flex items-center px-4 py-2 bg-blue-500 dark:bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-600 dark:hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-400 dark:focus:ring-blue-500 focus:ring-offset-gray-800 transition-colors duration-200";
 const BUTTON_CLASS =
 	"rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-800 hover:bg-gray-100 focus-visible:outline-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:text-gray-100 dark:hover:bg-gray-800";
 
 type PublicationAction = "publish" | "recover" | "retry";
 
 interface Props {
-	children: ReactNode;
 	onNewUuidTask: () => void;
 	onLocalApplied?: () => Promise<void>;
 	queueRevision: number;
 }
 
-export default function UuidTaskControls({ children, onNewUuidTask, onLocalApplied, queueRevision }: Props) {
+export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueRevision }: Props) {
 	const [status, setStatus] = useState<UuidTaskQueueStatus | null>(null);
 	const [statusError, setStatusError] = useState<string | null>(null);
 	const [action, setAction] = useState<PublicationAction | null>(null);
@@ -130,8 +131,7 @@ export default function UuidTaskControls({ children, onNewUuidTask, onLocalAppli
 	return (
 		<div className="space-y-2 sm:text-right">
 			<div className="flex flex-wrap items-center gap-2 sm:justify-end">
-				{children}
-				<button type="button" className={BUTTON_CLASS} onClick={onNewUuidTask}>
+				<button type="button" className={CREATE_BUTTON_CLASS} onClick={onNewUuidTask}>
 					Новая задача с UUID
 				</button>
 				<button type="button" className={BUTTON_CLASS} disabled={!canPublish} onClick={() => void run("publish")}>
