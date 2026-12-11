@@ -1,7 +1,8 @@
-import { useI18n } from "../contexts/I18nContext";
 import type { Milestone } from "../../types";
 import { getPriorityOptions } from "../../utils/priority-config.ts";
-import { NO_MILESTONE, type TaskPageFilters, UNASSIGNED } from "../lib/task-filters.ts";
+import { TASK_ROLE_FIELDS } from "../../utils/task-roles.ts";
+import { useI18n } from "../contexts/I18nContext";
+import { NO_MILESTONE, type TaskPageFilters, type TaskRoleFilterOptions, UNASSIGNED } from "../lib/task-filters.ts";
 import { getMilestoneLabel } from "../utils/milestones";
 import LabelFilterDropdown from "./LabelFilterDropdown";
 import SelectPopover from "./ui/SelectPopover";
@@ -13,6 +14,7 @@ interface TaskFilterPanelProps {
 	onChange: (changes: Partial<TaskPageFilters>) => void;
 	statuses: string[];
 	assignees: string[];
+	roleOptions: TaskRoleFilterOptions;
 	labels: string[];
 	types: string[];
 	priorities?: string[];
@@ -70,6 +72,7 @@ export default function TaskFilterPanel({
 	onChange,
 	statuses,
 	assignees,
+	roleOptions,
 	labels,
 	types,
 	priorities,
@@ -113,6 +116,23 @@ export default function TaskFilterPanel({
 				options={[{ value: UNASSIGNED, label: t("tasks.unassigned") }, ...valuesAsOptions(assignees)]}
 				onChange={(assignee) => onChange({ assignee })}
 			/>
+			{TASK_ROLE_FIELDS.map(({ field, label }) => {
+				const options = roleOptions[field];
+				const byName = new Map(options.map((name) => [name.toLowerCase(), name]));
+				return (
+					<LabelFilterDropdown
+						key={field}
+						availableLabels={options}
+						selectedLabels={filters[field].map((name) => byName.get(name) ?? name)}
+						onChange={(names) => onChange({ [field]: names.map((name) => name.toLowerCase()) })}
+						menuId={`${id}-${field}`}
+						label={label}
+						noOptionsLabel="Нет назначений"
+						clearLabel="Очистить фильтр"
+						className={DROPDOWN_CLASS}
+					/>
+				);
+			})}
 			<LabelFilterDropdown
 				availableLabels={labels}
 				selectedLabels={filters.labels}

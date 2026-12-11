@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import React, { type ComponentProps, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../contexts/I18nContext';
 
 interface ChipInputProps {
@@ -9,24 +9,31 @@ interface ChipInputProps {
   name: string;
   disabled?: boolean;
   suggestions?: string[];
+  suggestOnFocus?: boolean;
   singleValue?: { emptyLabel: string; removeLabel: string; errorId?: string };
 }
 
-const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, label, name, disabled, suggestions, singleValue }) => {
-  const { t } = useI18n();
-  const [inputValue, setInputValue] = useState('');
+interface SuggestionInputProps extends Omit<ComponentProps<'input'>, 'onChange' | 'value'> {
+  value: string;
+  onChange: (value: string) => void;
+  suggestions?: string[];
+  suggestOnFocus?: boolean;
+  onChoose: (suggestion: string) => void;
+  label: string;
+}
+
+/** A controlled text input with an optional listbox, shared by chips and form role fields. */
+export function SuggestionInput({
+  value, onChange, suggestions, suggestOnFocus, onChoose, label, disabled, onKeyDown, ...inputProps
+}: SuggestionInputProps) {
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [hasTyped, setHasTyped] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const activeOptionRef = useRef<HTMLLIElement>(null);
-  const inputId = `chip-input-${name}`;
-  const listId = `${inputId}-options`;
-  const query = inputValue.trim().toLowerCase();
-  const sameChip = (left: string, right: string) => suggestions
-    ? left.trim().toLowerCase() === right.trim().toLowerCase()
-    : left === right;
-  const isSelected = (item: string) => value.some((chip) => sameChip(chip, item));
-  const matches = query && suggestions
-    ? suggestions.filter((item) => item.toLowerCase().includes(query) && !isSelected(item))
+  const listId = `${useId()}-options`;
+  const query = suggestOnFocus && !hasTyped ? '' : value.trim().toLowerCase();
+  const matches = suggestions && (query || suggestOnFocus)
+    ? suggestions.filter((item) => item.toLowerCase().includes(query))
     : [];
   const expanded = !disabled && showSuggestions && matches.length > 0;
   const activeSuggestion = expanded ? matches[activeIndex] : undefined;
@@ -37,14 +44,12 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
 
   const closeSuggestions = () => {
     setShowSuggestions(false);
+    setHasTyped(false);
     setActiveIndex(-1);
   };
 
-  const addValue = (text: string) => {
-    const typed = text.trim();
-    const chip = suggestions?.find((item) => sameChip(item, typed))?.trim() ?? typed;
-    if (chip && !isSelected(chip)) onChange(singleValue ? [chip] : [...value, chip]);
-    setInputValue('');
+  const choose = (item: string) => {
+    onChoose(item);
     closeSuggestions();
   };
 
@@ -62,24 +67,79 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
       e.preventDefault();
       e.stopPropagation();
       closeSuggestions();
-    } else if ((e.key === 'Enter' || (!singleValue && e.key === ',')) && (singleValue || inputValue.trim())) {
+    } else if (e.key === 'Enter' && activeSuggestion) {
       e.preventDefault();
-      addValue(e.key === 'Enter' && activeSuggestion ? activeSuggestion : inputValue);
-    } else if (!singleValue && e.key === 'Backspace' && !inputValue && value.length > 0) {
-      onChange(value.slice(0, -1));
+      choose(activeSuggestion);
+    } else {
+      onKeyDown?.(e);
+      if (e.defaultPrevented) closeSuggestions();
     }
   };
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (disabled) return;
-    const text = e.target.value;
-    if (!singleValue && text.endsWith(',')) {
-      addValue(text.slice(0, -1));
-    } else {
-      setInputValue(text);
-      setActiveIndex(-1);
-      setShowSuggestions(true);
-    }
+  return (
+    <>
+      <input
+        {...inputProps}
+        type="text"
+        role={suggestions ? 'combobox' : undefined}
+        aria-autocomplete={suggestions ? 'list' : undefined}
+        aria-expanded={suggestions ? expanded : undefined}
+        aria-controls={expanded ? listId : undefined}
+        aria-activedescendant={activeSuggestion ? `${listId}-${activeIndex}` : undefined}
+        onFocus={() => setShowSuggestions(true)}
+        onClick={suggestOnFocus ? () => setShowSuggestions(true) : undefined}
+        onBlur={closeSuggestions}
+        value={value}
+        onChange={(event) => {
+          setHasTyped(true);
+          setActiveIndex(-1);
+          setShowSuggestions(true);
+          onChange(event.target.value);
+        }}
+        onKeyDown={handleKeyDown}
+        disabled={disabled}
+      />
+      {expanded && (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={label}
+          className="absolute left-0 top-full z-10 mt-1 max-h-48 w-full overflow-y-auto overscroll-contain rounded-control border border-line bg-surface py-1 shadow-lg"
+        >
+          {matches.map((item, index) => (
+            <li
+              key={item}
+              id={`${listId}-${index}`}
+              ref={index === activeIndex ? activeOptionRef : undefined}
+              role="option"
+              aria-selected={index === activeIndex}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(item)}
+              className={`cursor-pointer px-3 py-1.5 text-sm font-normal text-ink hover:bg-hover ${index === activeIndex ? 'bg-surface-2' : ''}`}
+            >
+              {item}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, label, name, disabled, suggestions, suggestOnFocus, singleValue }) => {
+  const { t } = useI18n();
+  const [inputValue, setInputValue] = useState('');
+  const inputId = `chip-input-${name}`;
+  const sameChip = (left: string, right: string) => suggestions
+    ? left.trim().toLowerCase() === right.trim().toLowerCase()
+    : left === right;
+  const isSelected = (item: string) => value.some((chip) => sameChip(chip, item));
+
+  const addValue = (text: string) => {
+    const typed = text.trim();
+    const chip = suggestions?.find((item) => sameChip(item, typed))?.trim() ?? typed;
+    if (chip && !isSelected(chip)) onChange(singleValue ? [chip] : [...value, chip]);
+    setInputValue('');
   };
 
   const removeChip = (index: number) => {
@@ -119,49 +179,32 @@ const ChipInput: React.FC<ChipInputProps> = ({ value, onChange, placeholder, lab
               )}
             </span>
           ))}
-          <input
+          <SuggestionInput
             id={inputId}
-            type="text"
-            role={suggestions ? 'combobox' : undefined}
-            aria-autocomplete={suggestions ? 'list' : undefined}
-            aria-expanded={suggestions ? expanded : undefined}
-            aria-controls={expanded ? listId : undefined}
-            aria-activedescendant={activeSuggestion ? `${listId}-${activeIndex}` : undefined}
+            label={label || name}
+            suggestions={suggestions?.filter((item) => !isSelected(item))}
+            suggestOnFocus={suggestOnFocus}
             aria-invalid={singleValue?.errorId ? true : undefined}
             aria-describedby={singleValue?.errorId}
-            onFocus={() => setShowSuggestions(true)}
-            onBlur={closeSuggestions}
             value={inputValue}
-            onChange={handleInputChange}
-            onKeyDown={handleKeyDown}
+            onChange={(text) => {
+              if (!singleValue && text.endsWith(',')) addValue(text.slice(0, -1));
+              else setInputValue(text);
+            }}
+            onChoose={addValue}
+            onKeyDown={(event) => {
+              if ((event.key === 'Enter' || (!singleValue && event.key === ',')) && (singleValue || inputValue.trim())) {
+                event.preventDefault();
+                addValue(inputValue);
+              } else if (!singleValue && event.key === 'Backspace' && !inputValue && value.length > 0) {
+                onChange(value.slice(0, -1));
+              }
+            }}
             placeholder={singleValue ? (disabled ? undefined : placeholder) : value.length === 0 ? placeholder : ''}
             className={`${singleValue ? 'min-w-0 basis-28 grow' : 'min-w-[2ch] flex-1'} bg-transparent text-sm font-normal text-ink outline-none placeholder:font-mono placeholder:text-xs placeholder:text-ink-3`}
             disabled={disabled}
           />
         </div>
-        {expanded && (
-          <ul
-            id={listId}
-            role="listbox"
-            aria-label={label || name}
-            className="absolute left-0 top-full z-10 mt-1 max-h-48 w-full overflow-y-auto overscroll-contain rounded-control border border-line bg-surface py-1 shadow-lg"
-          >
-            {matches.map((item, index) => (
-              <li
-                key={item}
-                id={`${listId}-${index}`}
-                ref={index === activeIndex ? activeOptionRef : undefined}
-                role="option"
-                aria-selected={index === activeIndex}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => addValue(item)}
-                className={`cursor-pointer px-3 py-1.5 text-sm font-normal text-ink hover:bg-hover ${index === activeIndex ? 'bg-surface-2' : ''}`}
-              >
-                {item}
-              </li>
-            ))}
-          </ul>
-        )}
       </div>
     </div>
   );

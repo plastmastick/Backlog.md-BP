@@ -9,7 +9,7 @@ import { needsFeedback } from "./task-questions.ts";
  */
 
 import Fuse, { type IFuseOptions } from "fuse.js";
-import type { LabelMatchMode, Task } from "../types/index.ts";
+import type { LabelMatchMode, Task, TaskRoles } from "../types/index.ts";
 import { labelsToLower } from "./label-filter.ts";
 import {
 	createMilestoneFilterMatcher,
@@ -22,6 +22,7 @@ import { normalizePriorityValue } from "./priority-config.ts";
 import { normalizeStatusSet, statusMatchesSet } from "./status-filter.ts";
 import { taskIdsEqual } from "./task-id.ts";
 import { createTaskIdSearchVariants } from "./task-id-search.ts";
+import { TASK_ROLE_FIELDS } from "./task-roles.ts";
 import { matchesTaskTypeFilter } from "./task-type-config.ts";
 
 /** The task fields the shared Fuse configuration indexes. */
@@ -43,6 +44,7 @@ export interface TaskFilterOptions {
 	priority?: string | string[];
 	assignee?: string | string[];
 	unassigned?: boolean;
+	roles?: Partial<Record<keyof TaskRoles, string[]>>;
 	labels?: string | string[];
 	labelMatch?: LabelMatchMode;
 	modifiedFiles?: string | string[];
@@ -167,6 +169,13 @@ export function createTaskFilterMatcher(options: TaskFilterOptions, corpus: Task
 
 	if (options.unassigned) {
 		checks.push((task) => !(task.assignee ?? []).some((value) => value.trim().length > 0));
+	}
+
+	for (const { field } of TASK_ROLE_FIELDS) {
+		const wanted = new Set(toLowerList(options.roles?.[field]));
+		if (wanted.size > 0) {
+			checks.push((task) => wanted.has(task[field]?.trim().toLowerCase() ?? ""));
+		}
 	}
 
 	const requiredLabels = labelsToLower(toList(options.labels));

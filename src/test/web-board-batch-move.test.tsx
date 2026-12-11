@@ -537,7 +537,7 @@ describe("Web board batch move", () => {
 			// Releasing over the lifted card itself must not read as "append to the end".
 			await dispatchDragOver(card);
 			await act(async () => {
-				dispatchDrop(getColumn(container, "To Do"), { "text/plain": "TASK-1", "text/status": "To Do" });
+				dispatchDrop(card, { "text/plain": "TASK-1", "text/status": "To Do" });
 				await Promise.resolve();
 			});
 
@@ -547,7 +547,7 @@ describe("Web board batch move", () => {
 		}
 	});
 
-	it("still appends a card dropped on the empty space below a column", async () => {
+	it("appends on the bottom gap even if the last dragover was over a card", async () => {
 		const originalReorderTask = apiClient.reorderTask.bind(apiClient);
 		const calls: Array<{ taskId: string; orderedTaskIds?: string[] }> = [];
 		apiClient.reorderTask = async (payload) => {
@@ -558,6 +558,8 @@ describe("Web board batch move", () => {
 		try {
 			const container = renderBoard();
 			await dispatchDragStart(getCard(container, "TASK-1"));
+			await dispatchDragOver(getCard(container, "TASK-2"));
+			expect(container.querySelector("[data-drop-indicator]")).not.toBeNull();
 			await act(async () => {
 				dispatchDrop(getColumn(container, "To Do"), { "text/plain": "TASK-1", "text/status": "To Do" });
 				await Promise.resolve();
@@ -565,6 +567,35 @@ describe("Web board batch move", () => {
 
 			expect(calls).toHaveLength(1);
 			expect(calls[0]?.orderedTaskIds).toEqual(["TASK-2", "TASK-3", "TASK-1"]);
+		} finally {
+			apiClient.reorderTask = originalReorderTask;
+		}
+	});
+
+	it("accepts a drop on the body of either a shorter or empty column", async () => {
+		const originalReorderTask = apiClient.reorderTask.bind(apiClient);
+		const calls: Parameters<typeof apiClient.reorderTask>[0][] = [];
+		apiClient.reorderTask = async (payload) => {
+			calls.push(payload);
+			return { success: true, task: { ...(TASKS[0] as Task), status: payload.targetStatus }, changedTasks: [] };
+		};
+
+		try {
+			const tasks = [...TASKS, { ...buildTask("TASK-4", 1000), status: "In Progress" }];
+			const container = renderBoard(() => {}, { tasks });
+			await dispatchDragStart(getCard(container, "TASK-1"));
+			for (const target of ["In Progress", "Done"]) {
+				const column = getColumn(container, target);
+				await act(async () => column.dispatchEvent(new window.Event("dragenter", { bubbles: true, cancelable: true })));
+				const gap = column.querySelector<HTMLElement>(".border-dashed");
+				if (!gap) throw new Error("Missing dashed drop target");
+				await dispatchDragOver(gap);
+				await act(async () => dispatchDrop(gap, { "text/plain": "TASK-1", "text/status": "To Do" }));
+			}
+			expect(calls).toEqual([
+				{ taskId: "TASK-1", targetStatus: "In Progress", orderedTaskIds: ["TASK-4", "TASK-1"] },
+				{ taskId: "TASK-1", targetStatus: "Done", orderedTaskIds: ["TASK-1"] },
+			]);
 		} finally {
 			apiClient.reorderTask = originalReorderTask;
 		}
@@ -588,7 +619,7 @@ describe("Web board batch move", () => {
 			await dispatchDragStart(card);
 			await dispatchDragOver(card);
 			await act(async () => {
-				dispatchDrop(getLaneColumn(container, "Release 1", "To Do"), {
+				dispatchDrop(card, {
 					"text/plain": "TASK-2",
 					"text/status": "To Do",
 				});

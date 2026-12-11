@@ -9,9 +9,10 @@
  * /board link shows every task.
  */
 
-import type { Milestone } from "../../types/index.ts";
+import type { Milestone, Task, TaskRoles } from "../../types/index.ts";
 import { createMilestoneFilterValueResolver, NO_MILESTONE_FILTER_VALUE } from "../../utils/milestone-filter.ts";
 import { resolvePriorityValue } from "../../utils/priority-config.ts";
+import { TASK_ROLE_FIELDS } from "../../utils/task-roles.ts";
 import type { TaskFilterOptions } from "../../utils/task-search.ts";
 import { resolveTaskTypeValue } from "../../utils/task-type-config.ts";
 import { createStatusResolver } from "../../utils/terminal-status.ts";
@@ -21,7 +22,9 @@ export const UNASSIGNED = "__unassigned__";
 /** The Milestone choice for tasks without a milestone, as it appears in the URL. */
 export const NO_MILESTONE = "__none";
 
-export interface TaskPageFilters {
+export type TaskRoleFilterOptions = Record<keyof TaskRoles, string[]>;
+
+export interface TaskPageFilters extends TaskRoleFilterOptions {
 	/** The text of the search field, kept as typed. */
 	search: string;
 	ready: boolean;
@@ -38,13 +41,17 @@ export interface TaskPageFilters {
 	milestone: string;
 }
 
-export const NO_TASK_FILTERS: TaskPageFilters = {
-	search: "",
+function mapRoleFilters(values: (field: keyof TaskRoles) => string[]): TaskRoleFilterOptions {
+	return Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, values(field)])) as TaskRoleFilterOptions;
+}
+
+export const CLEAR_TASK_FILTERS: Omit<TaskPageFilters, "search"> = {
 	ready: false,
 	needsFeedback: false,
 	statuses: [],
 	excludedStatuses: [],
 	assignee: "",
+	...mapRoleFilters(() => []),
 	labels: [],
 	type: "",
 	priority: "",
@@ -66,6 +73,10 @@ const URL_KEYS: Record<keyof TaskPageFilters, string> = {
 	statuses: "status",
 	excludedStatuses: "excludeStatus",
 	assignee: "assignee",
+	taskAuthor: "taskAuthor",
+	taskAnalyst: "taskAnalyst",
+	taskDeveloper: "taskDeveloper",
+	taskTester: "taskTester",
 	labels: "label",
 	type: "type",
 	priority: "priority",
@@ -75,6 +86,20 @@ const FILTER_FIELDS = Object.keys(URL_KEYS) as Array<keyof TaskPageFilters>;
 
 function trimmedValues(values: string[]): string[] {
 	return values.map((value) => value.trim()).filter((value) => value.length > 0);
+}
+
+/** Choices come from all tasks in the view, including names outside the participant directory. */
+export function getTaskRoleFilterOptions(tasks: Task[]): TaskRoleFilterOptions {
+	return mapRoleFilters((field) => {
+		const byName = new Map<string, string>();
+		for (const task of tasks) {
+			const name = task[field]?.trim();
+			if (!name) continue;
+			const key = name.toLowerCase();
+			if (!byName.has(key)) byName.set(key, name);
+		}
+		return [...byName.values()].sort((left, right) => left.localeCompare(right));
+	});
 }
 
 /** The URL values of one filter: every value of a list, or the value of a single filter that is set. */
@@ -99,8 +124,8 @@ function canonicalStatuses(values: string[], statuses: readonly string[]): strin
 }
 
 /**
- * Reads the filters of a Tasks page URL. Statuses take their configured spelling, others are kept as typed; type,
- * project and priority values that are not configured are dropped.
+ * Reads the filters of a Tasks page URL. Statuses take their configured spelling and role names are normalized
+ * for case-insensitive matching. Type and priority values that are not configured are dropped.
  */
 export function readTaskFilters(params: URLSearchParams, choices: TaskFilterChoices): TaskPageFilters {
 	return {
@@ -110,6 +135,9 @@ export function readTaskFilters(params: URLSearchParams, choices: TaskFilterChoi
 		statuses: canonicalStatuses(params.getAll(URL_KEYS.statuses), choices.statuses),
 		excludedStatuses: canonicalStatuses(params.getAll(URL_KEYS.excludedStatuses), choices.statuses),
 		assignee: params.get(URL_KEYS.assignee)?.trim() ?? "",
+		...mapRoleFilters((field) => [
+			...new Set(trimmedValues(params.getAll(URL_KEYS[field])).map((name) => name.toLowerCase())),
+		]),
 		labels: [...new Set(trimmedValues(params.getAll(URL_KEYS.labels)))],
 		type: resolveTaskTypeValue(params.get(URL_KEYS.type), choices.types) ?? "",
 		priority: resolvePriorityValue(params.get(URL_KEYS.priority), choices.priorities) ?? "",
@@ -120,8 +148,8 @@ export function readTaskFilters(params: URLSearchParams, choices: TaskFilterChoi
 /**
  * Returns a copy of `params` with the filters named in `changes` set to their new values. Every other parameter
  * stays as it was: the filters left out and parameters that are not filters, such as the board's `lane`. So an edit
- * made before the configuration has loaded cannot drop a value that is not resolved yet. Pass NO_TASK_FILTERS to
- * clear every filter, or the filters readTaskFilters returned to write their canonical form. A written filter keeps
+ * made before the configuration has loaded cannot drop a value that is not resolved yet. Pass CLEAR_TASK_FILTERS to
+ * clear every filter without dropping the search, or the filters readTaskFilters returned to write their canonical form. A written filter keeps
  * the place it had in the query and a new one goes at the end, so a URL that is already canonical comes back
  * unchanged.
  */
@@ -171,6 +199,7 @@ export function toTaskFilterOptions(filters: TaskPageFilters, milestones: Milest
 		excludeStatus: filters.excludedStatuses,
 		assignee: filters.assignee === UNASSIGNED ? undefined : filters.assignee,
 		unassigned: filters.assignee === UNASSIGNED,
+		roles: mapRoleFilters((field) => filters[field]),
 		labels: filters.labels,
 		type: filters.type,
 		priority: filters.priority,

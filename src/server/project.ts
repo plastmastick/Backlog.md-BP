@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import {
 	ChangeNotCommittedError,
@@ -33,6 +33,7 @@ import { isValidTaskId } from "../utils/task-id.ts";
 import { isAmbiguousTaskIdError, LOCAL_TASK_LOOKUP_HINT, taskNotFoundMessage } from "../utils/task-path.ts";
 import { TaskChangedError } from "../utils/task-revision.ts";
 import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
+import { type BoardSyncResult, BoardSyncWorker } from "./board-sync.ts";
 import { openInEditor, projectFileErrorResponse, readMovedState } from "./record-responses.ts";
 import { BrowserRecords } from "./record-routes.ts";
 
@@ -99,7 +100,7 @@ export interface ProjectSocketData {
 	overview: boolean;
 }
 
-type UuidTaskOperation = "create" | "status" | "publish" | "recover" | "retry";
+type UuidTaskOperation = "create" | "status" | "publish" | "recover" | "retry" | "refresh" | "incoming";
 
 export function uuidTaskError(status: number, code: string, message: string, details?: { field: string }): Response {
 	return Response.json({ code, message, ...details }, { status, headers: { "Cache-Control": "no-store" } });
@@ -110,6 +111,10 @@ export class BrowserProject {
 	readonly core: Core;
 	readonly basePath: string;
 	private readonly uuidPublisher: UuidTaskPublisher;
+	private readonly boardSync: BoardSyncWorker;
+	private incomingRequest?: Promise<void>;
+	private incomingCount: number | null = null;
+	private gitActionRunning = false;
 	private readonly projectSockets = new Set<ServerWebSocket<ProjectSocketData>>();
 	private readonly overviewSockets = new Set<ServerWebSocket<ProjectSocketData>>();
 	private stopOverviewWatcher?: () => void;
@@ -129,6 +134,7 @@ export class BrowserProject {
 	) {
 		this.core = new Core(projectPath, { enableWatchers: true });
 		this.uuidPublisher = new UuidTaskPublisher(this.core.filesystem.rootDir);
+		this.boardSync = new BoardSyncWorker(this.core.filesystem.rootDir);
 		if (id) this.core.filesystem.pinBacklogDirectory();
 		this.basePath = id ? `/projects/${id}` : "";
 	}
@@ -315,6 +321,7 @@ export class BrowserProject {
 				GET: async (req: Request) => await this.handleListTasks(req),
 				POST: async (req: Request) => await this.handleCreateTask(req),
 			},
+			"/api/participants": { GET: () => this.handleParticipants() },
 			"/api/task/:id": {
 				GET: async (req: Request & { params: { id: string } }) => await this.handleGetTask(req.params.id),
 			},
@@ -425,6 +432,8 @@ export class BrowserProject {
 			"/api/uuid-tasks/publish": { POST: route("publish") },
 			"/api/uuid-tasks/recover": { POST: route("recover") },
 			"/api/uuid-tasks/retry": { POST: route("retry") },
+			"/api/uuid-tasks/refresh": { POST: route("refresh") },
+			"/api/uuid-tasks/incoming": { POST: route("incoming") },
 		};
 	}
 
@@ -646,6 +655,58 @@ export class BrowserProject {
 		}
 	}
 
+	private async handleParticipants(): Promise<Response> {
+		let participants: unknown;
+		try {
+			await this.core.filesystem.loadConfig();
+			participants = JSON.parse(
+				await this.core.readProjectFileText(join(this.core.filesystem.backlogDir, "participants.json")),
+			);
+		} catch {
+			participants = [];
+		}
+		const unique = new Map<string, string>();
+		if (
+			Array.isArray(participants) &&
+			participants.every((value) => typeof value === "string" && /^@[^\s@]+$/u.test(value))
+		) {
+			for (const login of participants as string[]) {
+				if (!unique.has(login.toLowerCase())) unique.set(login.toLowerCase(), login);
+			}
+		}
+		return Response.json([...unique.values()], { headers: { "Cache-Control": "no-store" } });
+	}
+
+	private async checkIncoming(): Promise<Response> {
+		if (!this.gitActionRunning) {
+			this.incomingRequest ??= this.boardSync
+				.run(true)
+				.then(
+					(result) => {
+						if (result.outcome !== "busy") this.incomingCount = result.incomingCount;
+					},
+					() => {
+						this.incomingCount = null;
+					},
+				)
+				.finally(() => {
+					this.incomingRequest = undefined;
+				});
+			await this.incomingRequest;
+		}
+		return Response.json({ incomingCount: this.incomingCount }, { headers: { "Cache-Control": "no-store" } });
+	}
+
+	private async reloadSyncedData(): Promise<void> {
+		try {
+			await this.servicesReadyPromise;
+			await this.contentStore?.refreshLocalTaskCorpus();
+			await this.contentStore?.refreshContentRecords();
+		} finally {
+			this.broadcastDataUpdated();
+		}
+	}
+
 	private async handleUuidTask(
 		req: Request,
 		server: Server<ProjectSocketData>,
@@ -656,7 +717,7 @@ export class BrowserProject {
 			if (req.method !== (isStatus ? "GET" : "POST")) {
 				return uuidTaskError(405, "method_not_allowed", "Unsupported method for this UUID task operation.");
 			}
-			if (new URL(req.url).search || ((isStatus || operation === "publish" || operation === "recover") && req.body)) {
+			if (new URL(req.url).search || (operation !== "create" && operation !== "retry" && req.body)) {
 				return uuidTaskError(400, "invalid_request", "Unexpected query parameters or request body.");
 			}
 			if (operation === "create") return await this.handleCreateTask(req, true);
@@ -665,15 +726,27 @@ export class BrowserProject {
 			const config = await this.core.filesystem.loadConfig({ useCache: false }).catch(() => null);
 			const publicationEnabled = config?.uuidTaskPublication === true;
 			const headers = { "Cache-Control": "no-store" };
+			const refreshEnabled = publicationEnabled && this.boardSync.isConfigured();
 			if (isStatus) {
 				const status = await this.uuidPublisher.status();
-				return Response.json({ ...status, publicationEnabled }, { headers });
+				return Response.json(
+					{
+						...status,
+						busy: this.gitActionRunning || (status.busy && !this.incomingRequest),
+						publicationEnabled,
+						refreshEnabled,
+						incomingCount: this.incomingCount,
+					},
+					{ headers },
+				);
 			}
 			if (!publicationEnabled) {
 				return uuidTaskError(403, "publication_disabled", "Enable uuid_task_publication in the project configuration.");
 			}
-
-			let result: Awaited<ReturnType<UuidTaskPublisher["publish"]>>;
+			if ((operation === "refresh" || operation === "incoming") && !refreshEnabled) {
+				return uuidTaskError(503, "board_refresh_unavailable", "Обновление не настроено при запуске доски.");
+			}
+			let expectedCandidate: string | undefined;
 			if (operation === "retry") {
 				const input: unknown = await req.json().catch(() => null);
 				if (
@@ -686,24 +759,55 @@ export class BrowserProject {
 				) {
 					return uuidTaskError(400, "invalid_candidate", "Supply the exact candidate SHA from the publication status.");
 				}
-				server.timeout(req, 0);
-				result = await this.uuidPublisher.retry(input.expectedCandidate);
-			} else {
-				server.timeout(req, 0);
-				result = await this.uuidPublisher[operation]();
+				expectedCandidate = input.expectedCandidate;
 			}
-			if (result.localApplied && result.published.length > 0) {
-				// Finish any in-flight loading before refreshing the corpus and notifying other tabs.
-				// A cache failure must not turn a confirmed publication into an HTTP failure.
-				try {
-					await this.servicesReadyPromise;
-					await this.contentStore?.refreshLocalTaskCorpus();
-				} catch {
-					result = { ...result, warning: result.warning ?? "The tasks were published. Reload the board to see them." };
+			server.timeout(req, 0);
+			if (operation === "incoming") return await this.checkIncoming();
+			if (this.gitActionRunning) {
+				return uuidTaskError(409, "uuid_publication_busy", "Другая операция синхронизации уже выполняется.");
+			}
+			this.gitActionRunning = true;
+			try {
+				await this.incomingRequest;
+				if (operation === "refresh") {
+					let result: BoardSyncResult;
+					try {
+						result = await this.boardSync.run(false);
+					} catch {
+						this.incomingCount = null;
+						return uuidTaskError(
+							502,
+							"board_refresh_failed",
+							"Не удалось обновить данные. Подробности в журнале синхронизации.",
+						);
+					}
+					if (result.outcome === "busy") return uuidTaskError(409, "board_sync_busy", result.message);
+					this.incomingCount = result.incomingCount;
+					try {
+						await this.reloadSyncedData();
+					} catch {
+						result.message += " Перезагрузите страницу, чтобы увидеть изменения.";
+					}
+					return Response.json(result, { headers });
 				}
-				this.broadcastDataUpdated();
+				const result = expectedCandidate
+					? await this.uuidPublisher.retry(expectedCandidate)
+					: operation === "recover"
+						? await this.uuidPublisher.recover()
+						: await this.uuidPublisher.publish();
+				if (result.localApplied && (result.published.length > 0 || result.changedFileCount)) {
+					this.incomingCount = null;
+					// A cache failure must not turn a confirmed publication into an HTTP failure.
+					try {
+						await this.reloadSyncedData();
+					} catch {
+						result.warning ??= "The tasks were published. Reload the board to see them.";
+					}
+				}
+				return Response.json(result, { headers });
+			} finally {
+				this.gitActionRunning = false;
 			}
-			return Response.json(result, { headers });
 		} catch (error) {
 			if (error instanceof UuidPublicationError) return uuidTaskError(error.status, error.code, error.message);
 			return uuidTaskError(

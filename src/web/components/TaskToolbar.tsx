@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { useI18n } from "../contexts/I18nContext";
 import type { TranslationKey } from "../i18n";
@@ -18,7 +18,7 @@ interface TaskToolbarProps {
 	filterPanelId: string;
 	isFilterPanelOpen: boolean;
 	onToggleFilterPanel: () => void;
-	/** True while the search or a filter narrows the tasks; Clear filters shows only then. */
+	/** True while a filter narrows the tasks; the search is cleared separately. */
 	isFiltered: boolean;
 	onClearFilters: () => void;
 	laneMode: LaneMode;
@@ -27,6 +27,7 @@ interface TaskToolbarProps {
 	hasTasksWithMilestones: boolean;
 	/** Absent without write access. */
 	onNewTask?: () => void;
+	syncControls?: ReactNode;
 }
 
 const LAYOUT_LINKS: Array<{ layout: TaskLayout; labelKey: TranslationKey }> = [
@@ -58,7 +59,7 @@ export function TaskLayoutIcon({ layout }: { layout: TaskLayout }) {
  * Clear filters is its first control, so nothing right of the search appears or disappears. In a toolbar narrower
  * than 60rem, where both groups with every control do not fit on one row, the right group always takes a row of
  * its own, so changing the layout or typing the first letter never moves the search either. It holds no state;
- * TasksPage owns the URL the controls change.
+ * TasksPage owns the URL the controls change. On an opted-in board, the second group wraps search and sync actions together.
  */
 export default function TaskToolbar({
 	layout,
@@ -76,6 +77,7 @@ export default function TaskToolbar({
 	onLaneModeChange,
 	hasTasksWithMilestones,
 	onNewTask,
+	syncControls,
 }: TaskToolbarProps) {
 	// The switch keeps the query string, so the filters and the search stay applied in the other layout.
 	const { search: query } = useLocation();
@@ -124,7 +126,11 @@ export default function TaskToolbar({
 				)}
 			</div>
 
-			<div className="ml-auto flex w-full flex-wrap items-center justify-end gap-2 @[60rem]:w-auto">
+			<div
+				className={`ml-auto flex w-full min-w-0 flex-wrap items-center gap-2 ${
+					syncControls ? "board-sync-toolbar sm:justify-end" : "justify-end @[60rem]:w-auto"
+				}`}
+			>
 				{isFiltered && (
 					<Button
 						variant="quiet"
@@ -137,8 +143,11 @@ export default function TaskToolbar({
 						{t("tasks.clearFilters")}
 					</Button>
 				)}
-				{/* Below md the search takes a row of its own under the buttons. */}
-				<label className="order-last flex h-8 w-full items-center gap-2 rounded-control border border-line bg-surface px-2.5 text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent-strong md:order-none md:w-60">
+				<label
+					className={`flex h-8 w-full items-center gap-2 rounded-control border border-line bg-surface px-2.5 text-ink-3 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent-strong ${
+						syncControls ? "@sm:w-60" : "order-last md:order-none md:w-60"
+					}`}
+				>
 					<ToolbarIcon path="M11.2 11.2 14 14M12.25 7a5.25 5.25 0 1 1-10.5 0 5.25 5.25 0 0 1 10.5 0z" />
 					<input
 						type="search"
@@ -167,6 +176,7 @@ export default function TaskToolbar({
 					)}
 				</Button>
 				{onNewTask && <NewButton label={t("tasks.newTask")} onClick={onNewTask} />}
+				{syncControls}
 			</div>
 		</div>
 	);

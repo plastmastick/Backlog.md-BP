@@ -29,7 +29,7 @@ import MarkdownEditor from "./MarkdownEditor";
 import MermaidMarkdown from "./MermaidMarkdown";
 import OpenQuestionsMark from "./OpenQuestionsMark";
 import { ArchivedRecordActions } from "./RecordArchive";
-import ChipInput from "./ChipInput";
+import ChipInput, { SuggestionInput } from "./ChipInput";
 import DependencyInput from "./DependencyInput";
 import { DependencyGraphSection } from "./DependencyGraphSection";
 import PriorityBars from "./PriorityBars";
@@ -255,6 +255,19 @@ export default function TaskDetails({
   const mode = canWrite ? interactiveMode : "preview";
   const canEditPreview = mode === "preview" && Boolean(capabilities?.canEdit);
   const canEditRolesInline = canEditPreview && Boolean(capabilities?.canChangeProperties);
+  const [participants, setParticipants] = useState<string[]>([]);
+  useEffect(() => {
+    setParticipants([]);
+    if (isReadOnly) return;
+    let active = true;
+    void apiClient.fetchParticipants?.().then((people) => {
+      if (active) setParticipants(people);
+    }).catch(() => {
+      // The directory is optional; the assignment controls still accept free text.
+    });
+    return () => { active = false; };
+  }, [apiClient, isReadOnly, recordIdentity, mode]);
+  const participantSuggestions = participants.length > 0 ? participants : undefined;
   // The files of a task open in the viewer while the task is being read on a live server (canWrite is false only in a
   // static export, which has no server to read files from). The viewed file is the address's #file= fragment, read from
   // the address bar, because inside the routes the location is the page beneath the task.
@@ -1720,32 +1733,39 @@ export default function TaskDetails({
     const visibleRole = pending ? change.pendingValue : roles[field];
     const inlineError = change && "error" in change ? change.error : undefined;
     const roleErrorId = inlineError ? `${errorId}-${field}` : undefined;
+    const changeFormRole = (value: string) => {
+      setRoles((current) => ({ ...current, [field]: value }));
+      if (error?.field === field) setError(null);
+    };
     return {
       inline: !isCompactPanelPreview || Boolean(visibleRole),
       row: (
         <PropertyRow key={field} label={label}>
           {isEditing && !isReadOnly ? (
-            <input
-              name={field}
-              type="text"
-              aria-label={label}
-              aria-invalid={error?.field === field || undefined}
-              aria-describedby={error?.field === field ? errorId : undefined}
-              value={roles[field]}
-              disabled={saving || refreshing}
-              onChange={(event) => {
-                const value = event.target.value;
-                setRoles((current) => ({ ...current, [field]: value }));
-                if (error?.field === field) setError(null);
-              }}
-              className="property-field border-line! text-sm text-ink"
-            />
+            <div className="relative w-full min-w-0">
+              <SuggestionInput
+                name={field}
+                label={label}
+                aria-label={label}
+                aria-invalid={error?.field === field || undefined}
+                aria-describedby={error?.field === field ? errorId : undefined}
+                value={roles[field]}
+                disabled={saving || refreshing}
+                suggestions={participantSuggestions}
+                suggestOnFocus
+                onChange={changeFormRole}
+                onChoose={changeFormRole}
+                className="property-field border-line! text-sm text-ink"
+              />
+            </div>
           ) : canEditRolesInline ? (
             <div className="w-full min-w-0" aria-busy={pending || undefined}>
               <ChipInput
                 name={field}
                 label={label}
                 value={visibleRole ? [visibleRole] : []}
+                suggestions={participantSuggestions}
+                suggestOnFocus
                 placeholder="Имя и Enter"
                 singleValue={{ emptyLabel: emptyRoleLabel, removeLabel: `Очистить роль «${label}»`, errorId: roleErrorId }}
                 disabled={pending || demoting || newVersionAvailable}
@@ -1817,6 +1837,8 @@ export default function TaskDetails({
                 name="assignee"
                 label={t("common.assignee")}
                 value={assignee}
+                suggestions={participantSuggestions}
+                suggestOnFocus
                 onChange={(value) => void handleInlineMetaUpdate({ assignee: value })}
                 placeholder={t("taskDetails.addAssigneePlaceholder")}
               />

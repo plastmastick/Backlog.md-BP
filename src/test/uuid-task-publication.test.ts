@@ -117,6 +117,121 @@ describe("UUID publication against an isolated Git remote", () => {
 		expect(await readdir(join(first, queue))).toEqual([`${late}.md`]);
 	}, 30_000);
 
+	it("publishes a canonical move, a UUID, and raw additions and deletions in one commit", async () => {
+		const movedFrom = "backlog/tasks/task-01 - A.md";
+		const movedTo = "backlog/tasks/task-001 - Renamed.md";
+		const removed = "backlog/obsolete.txt";
+		const added = "backlog/attachment.bin";
+		await writeFile(join(first, removed), "obsolete\n");
+		git(first, "add", "--", removed);
+		git(first, "commit", "-m", "Seed removable file");
+		git(first, "push", "origin", "main");
+		const base = git(first, "rev-parse", "HEAD").trim();
+		const publisher = new UuidTaskPublisher(first);
+		await writeFile(join(first, movedFrom), markdown("TASK-01", "Edited once"));
+		await writeFile(join(first, movedFrom), markdown("TASK-01", "Edited twice"));
+		expect((await publisher.status()).pendingCount).toBe(1);
+		await rename(join(first, movedFrom), join(first, movedTo));
+		await safeCleanup(join(first, removed));
+		const bytes = Buffer.from([0, 0xff, 0x80, 13, 10, 0]);
+		await writeFile(join(first, added), bytes);
+		git(first, "add", "--", added);
+		const oid = git(first, "rev-parse", `:${added}`).trim();
+		await card(first, "Combined batch");
+		await mkdir(join(first, queue, "recovery"));
+		await writeFile(join(first, queue, "recovery", "saved.md"), "not part of either inventory\n");
+		await writeFile(join(first, "staged.txt"), "outside stage\n");
+		git(first, "add", "--", "staged.txt");
+		await writeFile(join(first, "staged.txt"), "outside work\n");
+		await writeFile(join(first, "unstaged.txt"), "outside unstaged\n");
+		const outside = git(first, "status", "--porcelain", "--", "staged.txt", "unstaged.txt");
+		expect(await publisher.status()).toMatchObject({ pendingCount: 4, recovery: "none" });
+		expect(await publisher.publish()).toMatchObject({ pendingCount: 0, localApplied: true, changedFileCount: 4 });
+		expect(git(remote, "rev-parse", "main^").trim()).toBe(base);
+		expect(git(remote, "diff", "--name-only", "--no-renames", base, "main").trim().split(/\r?\n/)).toEqual([
+			added,
+			removed,
+			movedTo,
+			movedFrom,
+			"backlog/tasks/task-2 - Combined-batch.md",
+		]);
+		expect(git(remote, "rev-parse", `main:${added}`).trim()).toBe(oid);
+		expect(git(remote, "show", `main:${movedTo}`)).toContain("Edited twice");
+		expect(git(first, "status", "--porcelain", "--", "staged.txt", "unstaged.txt")).toBe(outside);
+		expect(git(first, "show", ":staged.txt")).toBe("outside stage\n");
+		expect(await readFile(join(first, "staged.txt"), "utf8")).toBe("outside work\n");
+		expect(await readFile(join(first, "unstaged.txt"), "utf8")).toBe("outside unstaged\n");
+		expect(await readFile(join(first, added))).toEqual(bytes);
+	}, 30_000);
+
+	it("reports the real inventory on another branch and blocks an index-only version even when work returns to HEAD", async () => {
+		const path = "backlog/tasks/task-01 - A.md";
+		const duplicate = "backlog/tasks/task-1 - B.md";
+		const old = git(remote, "rev-parse", "main");
+		git(first, "switch", "-c", "review");
+		await writeFile(join(first, path), markdown("TASK-01", "Staged"));
+		git(first, "add", "--", path);
+		await writeFile(join(first, path), markdown("TASK-01", "A"));
+		await writeFile(join(first, duplicate), markdown("TASK-1", "Another existing edit"));
+		const publisher = new UuidTaskPublisher(first);
+		expect(await publisher.status()).toMatchObject({
+			pendingCount: 2,
+			publicationBlockedReason: expect.stringContaining("main"),
+		});
+		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_checkout_conflict" });
+		git(first, "switch", "main");
+		expect(await publisher.status()).toMatchObject({
+			pendingCount: 2,
+			publicationBlockedReason: expect.stringContaining(path),
+		});
+		await expect(publisher.publish()).rejects.toMatchObject({
+			code: "uuid_checkout_conflict",
+			message: expect.stringContaining(path),
+		});
+		expect(git(remote, "rev-parse", "main")).toBe(old);
+		expect(git(first, "show", `:${path}`)).toContain("title: Staged");
+		expect(await readFile(join(first, path), "utf8")).toBe(markdown("TASK-01", "A"));
+	}, 30_000);
+
+	it("publishes a staged case-only move as one task", async () => {
+		const from = "backlog/tasks/task-01 - A.md";
+		const to = "backlog/tasks/task-01 - a.md";
+		git(first, "mv", "--", from, to);
+		const publisher = new UuidTaskPublisher(first);
+		expect(await publisher.status()).toMatchObject({ pendingCount: 1 });
+		expect(await publisher.publish()).toMatchObject({ pendingCount: 0, localApplied: true, changedFileCount: 2 });
+		const paths = git(remote, "ls-tree", "-r", "--name-only", "main", "backlog/tasks");
+		expect(paths).toContain(to);
+		expect(paths).not.toContain(from);
+	}, 30_000);
+
+	it("rejects newly introduced duplicate IDs and prevents an incoming task ID overlap at another path", async () => {
+		const path = "backlog/tasks/task-12 - New.md";
+		const publisher = new UuidTaskPublisher(first);
+		const old = git(remote, "rev-parse", "main");
+		await writeFile(join(first, path), markdown("TASK-001", "Clashes with an old ID"));
+		await expect(publisher.publish()).rejects.toMatchObject({
+			code: "uuid_checkout_conflict",
+			message: expect.stringContaining("duplicate task ID"),
+		});
+		expect(git(remote, "rev-parse", "main")).toBe(old);
+		await writeFile(join(first, path), markdown("TASK-12", "Staged local card"));
+		git(first, "add", "--", path);
+		const incoming = "backlog/tasks/task-27 - Different.md";
+		await writeFile(join(second, incoming), markdown("TASK-012", "Upstream claims our local number"));
+		git(second, "add", "--", incoming);
+		git(second, "commit", "-m", "Incoming card");
+		git(second, "push", "origin", "main");
+		const tip = git(remote, "rev-parse", "main");
+		await expect(publisher.publish()).rejects.toMatchObject({
+			code: "uuid_checkout_conflict",
+			message: expect.stringContaining("TASK-12"),
+		});
+		expect(git(remote, "rev-parse", "main")).toBe(tip);
+		expect(git(first, "rev-parse", "HEAD")).toBe(old);
+		expect(git(first, "show", `:${path}`)).toContain("Staged local card");
+	}, 30_000);
+
 	it.each(["completed", "archive/tasks"])(
 		"reserves IDs in fetched backlog/%s files",
 		async (folder) => {
@@ -161,7 +276,7 @@ describe("UUID publication against an isolated Git remote", () => {
 		const old = git(remote, "rev-parse", "main");
 		const publisher = new UuidTaskPublisher(first);
 		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_checkout_conflict" });
-		expect(await publisher.status()).toMatchObject({ pendingCount: 1, recovery: "none" });
+		expect(await publisher.status()).toMatchObject({ pendingCount: 2, recovery: "none" });
 		expect(git(remote, "rev-parse", "main")).toBe(old);
 		expect(await readdir(join(first, queue))).toEqual([`${uuid}.md`]);
 	}, 30_000);
@@ -206,17 +321,133 @@ describe("UUID publication against an isolated Git remote", () => {
 		expect(git(remote, "rev-list", "--count", "main").trim()).toBe("3");
 	}, 45_000);
 
+	it("reuses the original raw snapshot when a concurrent fast-forward requires rebuilding the candidate", async () => {
+		const selected = "backlog/selected.txt";
+		const late = "backlog/late.txt";
+		await writeFile(join(first, selected), "selected before push\n");
+		await writeFile(join(second, "incoming.txt"), "an unrelated advance\n");
+		git(second, "add", "--", "incoming.txt");
+		git(second, "commit", "-m", "Incoming advance");
+		const advance = git(second, "rev-parse", "HEAD").trim();
+		const checkout = second.replaceAll("\\", "/");
+		await hook(
+			join(first, ".git", "hooks", "pre-push"),
+			[
+				"if [ ! -f .git/advanced ]; then",
+				`  git -C '${checkout}' push origin main || exit 1`,
+				"  touch .git/advanced",
+				`  printf '%s\\n' 'changed during push' > '${selected}'`,
+				`  printf '%s\\n' 'new during push' > '${late}'`,
+				"fi",
+			].join("\n"),
+		);
+		const result = await new UuidTaskPublisher(first).publish();
+		expect(result).toMatchObject({ recovery: "local_apply_required", changedFileCount: 1, pendingCount: 2 });
+		expect(git(remote, "rev-parse", "main^").trim()).toBe(advance);
+		expect(git(remote, "show", `main:${selected}`)).toBe("selected before push\n");
+		expect(git(remote, "ls-tree", "-r", "--name-only", "main", "--", late)).toBe("");
+		expect(await readFile(join(first, selected), "utf8")).toBe("changed during push\n");
+	}, 45_000);
+
 	it("preserves queued data on policy rejection and allows a new attempt", async () => {
 		const uuid = await card(first, "Rejected once");
+		const path = "backlog/publish.txt";
+		await writeFile(join(first, path), "first attempt\n");
+		const base = git(first, "rev-parse", "HEAD");
+		const index = git(first, "ls-files", "--stage");
 		const policy = join(remote, "hooks", "pre-receive");
 		await hook(policy, "exit 1");
 		const publisher = new UuidTaskPublisher(first);
 		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_push_rejected" });
-		expect(await publisher.status()).toMatchObject({ recovery: "none", pendingCount: 1 });
+		const saved = await new UuidTaskPublisher(first).status();
+		expect(saved).toMatchObject({ recovery: "none", pendingCount: 2 });
+		const rejected = saved.retryCandidate;
+		if (!rejected) throw new Error("Missing retained rejected candidate");
+		expect(git(first, "rev-parse", "--verify", `refs/backlog/uuid-publication/${rejected}`).trim()).toBe(rejected);
+		expect(git(first, "show", `${rejected}:${path}`)).toBe("first attempt\n");
+		expect(git(first, "rev-parse", "HEAD")).toBe(base);
+		expect(git(first, "ls-files", "--stage")).toBe(index);
 		expect(await readFile(join(first, queue, `${uuid}.md`), "utf8")).toBe(markdown(uuid, "Rejected once"));
+		await writeFile(join(first, path), "recalculated\n");
 		await hook(policy, "exit 0");
-		expect(await publisher.publish()).toMatchObject({ localApplied: true, pendingCount: 0 });
+		expect(await publisher.publish()).toMatchObject({ localApplied: true, pendingCount: 0, changedFileCount: 1 });
+		expect(git(remote, "show", `main:${path}`)).toBe("recalculated\n");
+		expect(git(first, "for-each-ref", "refs/backlog/uuid-publication/")).toBe("");
 	}, 30_000);
+
+	it("after restart retries exactly the saved raw snapshot and counts only later changes", async () => {
+		const path = "backlog/config.yml";
+		const sent = `${config}# sent snapshot\n`;
+		const late = `${config}# later change\n`;
+		await writeFile(join(first, path), sent);
+		const prePush = join(first, ".git", "hooks", "pre-push");
+		await hook(prePush, "exit 1");
+		const publisher = new UuidTaskPublisher(first);
+		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_push_unknown" });
+		const restarted = new UuidTaskPublisher(first);
+		const { retryCandidate: sha } = await restarted.recover();
+		if (!sha) throw new Error("Missing saved raw candidate");
+		expect(git(remote, "rev-parse", "main").trim()).not.toBe(sha);
+		await hook(prePush, "touch .git/MERGE_HEAD");
+		expect(await restarted.retry(sha)).toMatchObject({
+			pendingCount: 0,
+			localApplied: false,
+			recovery: "local_apply_required",
+			changedFileCount: 1,
+		});
+		expect(git(remote, "rev-parse", "main").trim()).toBe(sha);
+		expect(git(remote, "show", `main:${path}`)).toBe(sent);
+		await safeCleanup(join(first, ".git", "MERGE_HEAD"));
+		await hook(prePush, "exit 1");
+		const confirmed = new UuidTaskPublisher(first);
+		// The worktree can match the sent snapshot while the index alone contains a later edit.
+		await writeFile(join(first, path), late);
+		git(first, "add", "--", path);
+		await writeFile(join(first, path), sent);
+		expect(await confirmed.status()).toMatchObject({ pendingCount: 1, recovery: "local_apply_required" });
+		expect(await confirmed.recover()).toMatchObject({ pendingCount: 1, localApplied: false });
+		expect(git(first, "show", `:${path}`)).toBe(late);
+		await expect(confirmed.publish()).rejects.toMatchObject({ code: "uuid_checkout_conflict" });
+		// Then test the inverse: the index is safe and the working file alone is later.
+		git(first, "add", "--", path);
+		await writeFile(join(first, path), late);
+		expect(await confirmed.recover()).toMatchObject({ pendingCount: 1, localApplied: false });
+		expect(await readFile(join(first, path), "utf8")).toBe(late);
+		await writeFile(join(first, path), sent);
+		expect(await confirmed.recover()).toMatchObject({ pendingCount: 0, localApplied: true, recovery: "none" });
+		expect(git(first, "rev-parse", "HEAD").trim()).toBe(sha);
+		expect(git(remote, "rev-parse", "main").trim()).toBe(sha);
+	}, 45_000);
+
+	it("resumes after the local ref update fails and accepts Git-normalized restoration of a sent file", async () => {
+		const path = "backlog/config.yml";
+		const sent = `${config}# sent snapshot\n`;
+		const from = git(first, "rev-parse", "HEAD");
+		git(first, "config", "core.autocrlf", "true");
+		await writeFile(join(first, path), sent);
+		await card(first, "Generated alongside config");
+		const refHook = join(first, ".git", "hooks", "reference-transaction");
+		await hook(refHook, `if [ "$1" = prepared ] && grep -q ' refs/heads/main$'; then exit 1; fi`);
+		const published = await new UuidTaskPublisher(first).publish();
+		expect(published).toMatchObject({
+			recovery: "local_apply_required",
+			localApplied: false,
+			changedFileCount: 1,
+			pendingCount: 0,
+		});
+		expect(git(first, "rev-parse", "HEAD")).toBe(from);
+		expect(git(remote, "show", `main:${path}`)).toBe(sent);
+		expect(git(first, "show", `:${path}`)).toBe(sent);
+		const normalized = sent.replaceAll("\n", "\r\n");
+		await writeFile(join(first, path), normalized);
+		await hook(refHook, "exit 0");
+		const restarted = new UuidTaskPublisher(first);
+		const result = await restarted.recover();
+		expect(result).toMatchObject({ localApplied: true, pendingCount: 0, recovery: "none" });
+		expect((await restarted.status()).pendingCount).toBe(0);
+		expect(git(first, "rev-parse", "HEAD")).toBe(git(remote, "rev-parse", "main"));
+		expect(await readFile(join(first, path), "utf8")).toBe(normalized);
+	}, 45_000);
 
 	it("does not replace a candidate while an earlier push might still complete", async () => {
 		const uuid = await card(first, "Unknown push");
@@ -249,6 +480,8 @@ describe("UUID publication against an isolated Git remote", () => {
 
 	it("recognizes the saved commit after the transport finished outside the server request", async () => {
 		const uuid = await card(first, "Delayed push");
+		const path = "backlog/confirmed-after-restart.txt";
+		await writeFile(join(first, path), "accepted elsewhere\n");
 		const prePush = join(first, ".git", "hooks", "pre-push");
 		await hook(prePush, "exit 1");
 		const publisher = new UuidTaskPublisher(first);
@@ -261,8 +494,10 @@ describe("UUID publication against an isolated Git remote", () => {
 		expect(await new UuidTaskPublisher(first).recover()).toMatchObject({
 			recovery: "none",
 			localApplied: true,
+			changedFileCount: 1,
 			published: [{ uuid, id: "TASK-2" }],
 		});
+		expect(git(remote, "show", `main:${path}`)).toBe("accepted elsewhere\n");
 		expect(git(remote, "rev-list", "--count", "main").trim()).toBe("2");
 	}, 30_000);
 
@@ -309,6 +544,7 @@ describe("UUID publication against an isolated Git remote", () => {
 		const path = `${queue}/recovery/${sha}/${uuid}.md`;
 		const journalPath = join(first, ".git", "backlog-uuid-publication.json");
 		const journal = JSON.parse(await readFile(journalPath, "utf8"));
+		delete journal.candidate.rejected; // Old UUID-only journals predate raw-file publication.
 		journal.candidate.cards[0].move = {
 			path,
 			hash: createHash("sha256")

@@ -122,6 +122,9 @@ export interface UuidTaskQueueStatus {
 	pendingCount: number;
 	busy: boolean;
 	publicationEnabled: boolean;
+	publicationBlockedReason?: string;
+	refreshEnabled?: boolean;
+	incomingCount?: number | null;
 	recovery: "none" | "unknown" | "local_apply_required";
 	retryCandidate: string | null;
 	recoveredFiles: { path: string; id: string }[];
@@ -129,6 +132,7 @@ export interface UuidTaskQueueStatus {
 
 export interface UuidTaskPublicationResult extends Omit<UuidTaskQueueStatus, "busy" | "publicationEnabled"> {
 	published: { uuid: string; id: string }[];
+	changedFileCount?: number;
 	localApplied: boolean;
 	warning?: string;
 }
@@ -547,6 +551,22 @@ export class ApiClient {
 
 	async fetchUuidTaskStatus(signal?: AbortSignal): Promise<UuidTaskQueueStatus> {
 		return this.uuidTaskRequest("/status", { signal });
+	}
+
+	async fetchParticipants(): Promise<string[]> {
+		return this.snapshot ? [] : this.fetchJson<string[]>(`${API_BASE}/participants`);
+	}
+
+	async checkBoardIncoming(): Promise<{ incomingCount: number | null }> {
+		return this.uuidTaskRequest("/incoming", { method: "POST" });
+	}
+
+	async refreshBoard(): Promise<{
+		outcome: "updated" | "current" | "fetched_only";
+		message: string;
+		incomingCount: number | null;
+	}> {
+		return this.uuidTaskRequest("/refresh", { method: "POST" });
 	}
 
 	async publishUuidTasks(): Promise<UuidTaskPublicationResult> {
