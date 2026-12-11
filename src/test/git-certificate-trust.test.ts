@@ -67,10 +67,13 @@ test.concurrent("native fetch preserves a configured private HTTPS proxy", async
 		expect(code).not.toBe(0);
 		expect(stderr).toContain("502");
 	} finally {
-		if (child?.exitCode === null) child.kill();
+		if (child?.exitCode === null) {
+			child.kill();
+			await child.exited;
+		}
 		for (const socket of sockets) socket.destroy();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 	}
 	// Git fetch has its own 10-second limit; the test also starts two child processes and a TLS server.
 }, 30_000);
