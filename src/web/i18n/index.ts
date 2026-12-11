@@ -6,6 +6,7 @@ import { it } from "./locales/it";
 import { ja } from "./locales/ja";
 import { ko } from "./locales/ko";
 import { ptBR } from "./locales/pt-BR";
+import { ru } from "./locales/ru";
 import { zhCN } from "./locales/zh-CN";
 
 export type { TranslationDictionary, TranslationKey };
@@ -22,6 +23,7 @@ export const SUPPORTED_LOCALES = [
 	{ code: "ja", nativeName: "日本語", shortLabel: "日本語" },
 	{ code: "zh-CN", nativeName: "简体中文", shortLabel: "中文" },
 	{ code: "ko", nativeName: "한국어", shortLabel: "한국어" },
+	{ code: "ru", nativeName: "Русский", shortLabel: "RU" },
 ] as const;
 
 export type LocaleCode = (typeof SUPPORTED_LOCALES)[number]["code"];
@@ -29,7 +31,7 @@ export type LocalePreference = "auto" | LocaleCode;
 
 export type TranslationParams = Record<string, string | number>;
 
-export const DICTIONARIES: Record<LocaleCode, TranslationDictionary> = {
+export const DICTIONARIES: Record<LocaleCode, Partial<TranslationDictionary>> = {
 	en,
 	es,
 	fr,
@@ -39,6 +41,7 @@ export const DICTIONARIES: Record<LocaleCode, TranslationDictionary> = {
 	ja,
 	"zh-CN": zhCN,
 	ko,
+	ru,
 };
 
 const SUPPORTED_CODE_MAP = new Map<string, LocaleCode>(
@@ -55,6 +58,7 @@ const BASE_LANGUAGE_FALLBACKS: Record<string, LocaleCode> = {
 	ja: "ja",
 	zh: "zh-CN",
 	ko: "ko",
+	ru: "ru",
 };
 
 const pluralRulesCache = new Map<LocaleCode, Intl.PluralRules>();

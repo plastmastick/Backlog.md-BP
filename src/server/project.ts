@@ -28,8 +28,9 @@ import { isAmbiguousIdError } from "../utils/entity-id.ts";
 import { resolveMilestoneInputForStorage } from "../utils/milestone-storage.ts";
 import { DRAFT_PREFIX, extractAnyPrefix, getTaskPrefixError } from "../utils/prefix-config.ts";
 import { formatValidPriorityValues, resolvePriorityValue } from "../utils/priority-config.ts";
+import { calculateStageDurations, type StageDurationSnapshot } from "../utils/stage-durations.ts";
 import { formatValidStatuses, getCanonicalStatuses, getValidStatuses } from "../utils/status.ts";
-import { isValidTaskId } from "../utils/task-id.ts";
+import { canonicalTaskId, isValidTaskId } from "../utils/task-id.ts";
 import { isAmbiguousTaskIdError, LOCAL_TASK_LOOKUP_HINT, taskNotFoundMessage } from "../utils/task-path.ts";
 import { TaskChangedError } from "../utils/task-revision.ts";
 import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
@@ -314,6 +315,7 @@ export class BrowserProject {
 	routes() {
 		return {
 			...(this.id === undefined ? browserReleaseRoutes(this.core) : {}),
+			"/api/stage-durations": { GET: () => this.handleGetStageDurations() },
 			...new BrowserRecords(
 				() => this.core,
 				() => this.broadcastDataUpdated(),
@@ -1562,6 +1564,37 @@ export class BrowserProject {
 		} catch (error) {
 			console.error("Error executing cleanup:", error);
 			return Response.json({ error: "Failed to execute cleanup" }, { status: 500 });
+		}
+	}
+
+	private async handleGetStageDurations(): Promise<Response> {
+		try {
+			const [index, configuredStatuses] = await Promise.all([
+				this.core.loadWorkingCopyTaskIndex(undefined, { includeFilenameClaims: true, strictRead: true }),
+				getValidStatuses(this.core),
+			]);
+			const contestedIds = index.getContestedIds();
+			const now = Date.now();
+			const statuses = new Map(configuredStatuses.map((status) => [status.toLowerCase(), status]));
+			const tasks = index
+				.getTasks(true)
+				.filter(
+					(task) =>
+						!contestedIds.has(canonicalTaskId(task.id)) &&
+						(task.source !== "archived" || this.core.filesystem.isTaskInCompletedDir(task)),
+				)
+				.map(({ id, title, assignee, taskDeveloper, taskAnalyst, taskTester, ...task }) => {
+					const metrics = calculateStageDurations(task, now);
+					for (const stage of task.statusHistory ?? []) {
+						const key = stage.status.toLowerCase();
+						if (!statuses.has(key)) statuses.set(key, stage.status);
+					}
+					return { id, title, assignee, taskDeveloper, taskAnalyst, taskTester, metrics };
+				});
+			return Response.json({ statuses: [...statuses.values()], tasks } satisfies StageDurationSnapshot);
+		} catch (error) {
+			console.error("Error getting stage durations:", error);
+			return Response.json({ error: "Failed to get stage durations" }, { status: 500 });
 		}
 	}
 

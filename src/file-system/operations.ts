@@ -1,11 +1,24 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	stat,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import lockfile from "proper-lockfile";
 import { isMap, isScalar, parseDocument as parseYamlDocument } from "yaml";
 import { DEFAULT_DIRECTORIES, DEFAULT_FILES, DEFAULT_STATUSES, FALLBACK_STATUS } from "../constants/index.ts";
 import { parseBoardStatusGroups } from "../core/config-schema.ts";
+import { installFileNoReplace } from "../core/duplicate-task-repair.ts";
 import { findMilestoneRestoreConflict } from "../core/milestone-lifecycle.ts";
 import { attachMutationState } from "../core/mutation-state.ts";
 import { markdownHeader, updateMarkdownFile } from "../markdown/document-file.ts";
@@ -28,6 +41,7 @@ import type {
 	MarkdownDocumentFile,
 	Milestone,
 	Task,
+	TaskStageEntry,
 } from "../types/index.ts";
 import type { BacklogConfigSource } from "../utils/backlog-directory.ts";
 import {
@@ -288,6 +302,32 @@ function isWithinDirectory(directory: string, path: string): boolean {
 function normalizeRecordTimestamps(record: Task | Document): void {
 	record.createdDate = normalizeStoredTimestamp(record.createdDate);
 	if (record.updatedDate) record.updatedDate = normalizeStoredTimestamp(record.updatedDate);
+}
+
+function appendStageEntry(status: string, history: TaskStageEntry[] = []): TaskStageEntry[] {
+	const previous = history.at(-1);
+	const now = Date.now();
+	const enteredAt = new Date(previous ? Math.max(now, Date.parse(previous.enteredAt)) : now).toISOString();
+	return [...history, { status, enteredAt }];
+}
+
+async function writeTaskMarkdownAtomically(path: string, content: string, replace: boolean): Promise<void> {
+	// Follow an existing record's symlink as the in-place writer did.
+	const destination = replace
+		? await realpath(path).catch((error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return path;
+				throw error;
+			})
+		: path;
+	const stagingDirectory = await mkdtemp(join(dirname(destination), ".task-write-"));
+	try {
+		const stagedFile = join(stagingDirectory, "record.tmp");
+		await writeFile(stagedFile, content, { flag: "wx", flush: true });
+		if (replace) await rename(stagedFile, destination);
+		else await installFileNoReplace(stagedFile, destination);
+	} finally {
+		await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
+	}
 }
 
 /**
@@ -651,7 +691,10 @@ export class FileSystem {
 	}
 
 	/** Returns the project's existing off-board task directories (`completed` and `archive/tasks`). */
-	async getArchivedTaskDirs(scope: "all" | "completed" | "archived" = "all"): Promise<string[]> {
+	async getArchivedTaskDirs(
+		scope: "all" | "completed" | "archived" = "all",
+		{ strictRead = false } = {},
+	): Promise<string[]> {
 		const backlogDir = await this.getBacklogDir();
 		const candidates =
 			scope === "completed"
@@ -661,7 +704,10 @@ export class FileSystem {
 					: [join(backlogDir, DEFAULT_DIRECTORIES.COMPLETED), join(backlogDir, DEFAULT_DIRECTORIES.ARCHIVE_TASKS)];
 		const existing: string[] = [];
 		for (const directory of candidates) {
-			const realDirectory = await realpath(directory).catch(() => null);
+			const realDirectory = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
+				if (strictRead && error.code !== "ENOENT") throw error;
+				return null;
+			});
 			if (realDirectory !== null) existing.push(directory);
 		}
 		return existing;
@@ -972,12 +1018,12 @@ export class FileSystem {
 		return (await this.resolveTaskWriteTarget(task, isDraft)).filePath;
 	}
 
-	// Transitions supply source content separately because their destination must be created as new.
-	async saveTask(task: Task, sourceContent?: string): Promise<string> {
+	// Promotion supplies draft content separately because its destination must be created as new.
+	async saveTask(task: Task, draftContent?: string): Promise<string> {
 		const { id: taskId, filePath: namedPath, loadedFromPath } = await this.resolveTaskWriteTarget(task);
 		const prefix = extractAnyPrefix(taskId) ?? "task";
 		let existingTask: Task | null = null;
-		let originalContent = sourceContent;
+		let originalContent = draftContent;
 
 		if (loadedFromPath) {
 			try {
@@ -998,18 +1044,30 @@ export class FileSystem {
 				? existingTask.parentTaskId
 				: normalizedParentTaskId;
 
+		// Take the prior status and history from disk, not a possibly stale edit or board snapshot.
+		// On an unchanged status leave even malformed raw history untouched.
+		let statusHistory: TaskStageEntry[] | undefined;
+		if (!loadedFromPath) {
+			statusHistory = draftContent === undefined ? task.statusHistory : appendStageEntry(task.status);
+		} else if (existingTask && existingTask.status.toLowerCase() !== task.status.toLowerCase()) {
+			statusHistory = appendStageEntry(task.status, existingTask.statusHistory);
+		}
 		normalizeRecordTimestamps(task);
 		// Normalize new task IDs before serialization, but preserve existing file identity on updates.
 		const normalizedTask = {
 			...task,
 			id: persistedTaskId,
 			parentTaskId: persistedParentTaskId,
+			statusHistory,
 		};
 		const content = serializeTask(normalizedTask, originalContent);
 		const titleChanged = existingTask && existingTask.title !== task.title;
 		const filepath = loadedFromPath && !titleChanged ? loadedFromPath : namedPath;
-		await this.writeRecordFile(filepath, content, loadedFromPath);
+		await this.writeRecordFile(filepath, content, loadedFromPath, { atomic: true });
 		if (loadedFromPath) task.filePath = filepath;
+		const persistedHistory = statusHistory ?? existingTask?.statusHistory;
+		if (persistedHistory) task.statusHistory = persistedHistory;
+		else delete task.statusHistory;
 		task.revision = getTaskRevision(content);
 		return filepath;
 	}
@@ -1032,13 +1090,15 @@ export class FileSystem {
 		targetPath: string,
 		content: string,
 		loadedFromPath: string | undefined,
+		{ atomic = false } = {},
 	): Promise<string | undefined> {
 		await this.ensureDirectoryExists(dirname(targetPath));
 
 		if (!loadedFromPath) {
 			try {
-				// "wx" fails when anything exists at the path, so checking and writing are one step.
-				await writeFile(targetPath, content, { flag: "wx" });
+				// Both install methods fail if another file already claims the name.
+				if (atomic) await writeTaskMarkdownAtomically(targetPath, content, false);
+				else await writeFile(targetPath, content, { flag: "wx" });
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "EEXIST") throw pathTakenError(targetPath);
 				throw error;
@@ -1058,7 +1118,8 @@ export class FileSystem {
 			}
 		}
 		try {
-			await Bun.write(targetPath, content);
+			if (atomic) await writeTaskMarkdownAtomically(targetPath, content, true);
+			else await Bun.write(targetPath, content);
 		} catch (error) {
 			if (movedFrom) {
 				if (await isTakenByAnotherFile(movedFrom, targetPath)) {
@@ -1152,7 +1213,7 @@ export class FileSystem {
 	private async readTaskFiles(
 		directory: string,
 		files: string[],
-		options: { normalizeIdentity: boolean; debugLabel: string },
+		options: { normalizeIdentity: boolean; debugLabel: string; strictRead?: boolean },
 		cacheEpoch = this.taskParseCacheEpoch,
 	): Promise<Task[]> {
 		const directoryPath = resolve(directory);
@@ -1180,6 +1241,8 @@ export class FileSystem {
 					const task = options.normalizeIdentity ? normalizeTaskIdentity(parsed) : parsed;
 					tasks[index] = { ...task, filePath: filepath };
 				} catch (error) {
+					const code = (error as NodeJS.ErrnoException | undefined)?.code;
+					if (options.strictRead && code && code !== "ENOENT" && (error as NodeJS.ErrnoException).syscall) throw error;
 					if (process.env.DEBUG) {
 						console.error(`Failed to parse ${options.debugLabel} ${filepath}`, error);
 					}
@@ -1191,12 +1254,13 @@ export class FileSystem {
 		return tasks.filter((task): task is Task => task !== undefined);
 	}
 
-	async listTasks(): Promise<Task[]> {
+	async listTasks({ strictRead = false } = {}): Promise<Task[]> {
 		const cacheEpoch = this.taskParseCacheEpoch;
 		let tasksDir: string;
 		try {
 			tasksDir = await this.getTasksDir();
-		} catch (_error) {
+		} catch (error) {
+			if (strictRead) throw error;
 			return [];
 		}
 
@@ -1208,7 +1272,8 @@ export class FileSystem {
 		let taskFiles: string[];
 		try {
 			taskFiles = await Array.fromAsync(new Bun.Glob(globPattern).scan({ cwd: tasksDir, followSymlinks: true }));
-		} catch (_error) {
+		} catch (error) {
+			if (strictRead && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 			return [];
 		}
 
@@ -1218,6 +1283,7 @@ export class FileSystem {
 			{
 				normalizeIdentity: true,
 				debugLabel: "task file",
+				strictRead,
 			},
 			cacheEpoch,
 		);
@@ -1230,12 +1296,16 @@ export class FileSystem {
 	 * whatever needs archived tasks calls it, so they all see the same directories. Code that needs
 	 * only the file names, such as the task ID step, lists those directories itself and loads nothing.
 	 */
-	async listArchivedTasks(scope: "all" | "completed" | "archived" = "all"): Promise<Task[]> {
+	async listArchivedTasks(
+		scope: "all" | "completed" | "archived" = "all",
+		{ strictRead = false } = {},
+	): Promise<Task[]> {
 		const cacheEpoch = this.taskParseCacheEpoch;
 		let archivedTaskDirs: string[];
 		try {
-			archivedTaskDirs = await this.getArchivedTaskDirs(scope);
-		} catch (_error) {
+			archivedTaskDirs = await this.getArchivedTaskDirs(scope, { strictRead });
+		} catch (error) {
+			if (strictRead) throw error;
 			return [];
 		}
 
@@ -1249,14 +1319,15 @@ export class FileSystem {
 			let taskFiles: string[];
 			try {
 				taskFiles = await Array.fromAsync(new Bun.Glob(globPattern).scan({ cwd: directory, followSymlinks: true }));
-			} catch (_error) {
+			} catch (error) {
+				if (strictRead && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 				continue;
 			}
 			tasks.push(
 				...(await this.readTaskFiles(
 					directory,
 					taskFiles,
-					{ normalizeIdentity: false, debugLabel: "archived task file" },
+					{ normalizeIdentity: false, debugLabel: "archived task file", strictRead },
 					cacheEpoch,
 				)),
 			);
@@ -1441,15 +1512,19 @@ export class FileSystem {
 	}
 
 	// Draft operations
-	async saveDraft(task: Task, sourceContent?: string): Promise<string> {
+	async saveDraft(task: Task, demotedTaskContent?: string): Promise<string> {
 		const { id: draftId, filePath: filepath, loadedFromPath } = await this.resolveTaskWriteTarget(task, true);
 		const originalFile = loadedFromPath ? Bun.file(loadedFromPath) : undefined;
-		const originalContent = sourceContent ?? ((await originalFile?.exists()) ? await originalFile?.text() : undefined);
+		const originalContent =
+			demotedTaskContent ?? ((await originalFile?.exists()) ? await originalFile?.text() : undefined);
 		normalizeRecordTimestamps(task);
 		// Normalize the draft ID to uppercase before serialization
-		const content = serializeTask({ ...task, id: draftId }, originalContent);
+		const content = serializeTask({ ...task, id: draftId, statusHistory: undefined }, originalContent, {
+			clearStatusHistory: demotedTaskContent !== undefined,
+		});
 
 		await this.writeRecordFile(filepath, content, loadedFromPath);
+		delete task.statusHistory;
 		task.revision = getTaskRevision(content);
 		return filepath;
 	}

@@ -67,12 +67,19 @@ export interface TaskRoles {
 	taskTester?: string | null;
 }
 
+export interface TaskStageEntry {
+	status: string;
+	enteredAt: string;
+	initial?: true;
+}
+
 export interface Task extends TaskRoles {
 	id: string;
 	title: string;
 	jiraKey?: string | null;
 	jiraTitle?: string | null;
 	status: TaskStatus;
+	statusHistory?: TaskStageEntry[];
 	assignee: string[];
 	reporter?: string;
 	createdDate: string;

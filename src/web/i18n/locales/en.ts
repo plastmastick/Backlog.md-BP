@@ -1,4 +1,32 @@
+const stageDurations = {
+	"stats.tabStageDurations": "Stage durations & deadlines",
+	"stageDurations.loading": "Loading stage durations…",
+	"stageDurations.loadFailed": "Could not load stage durations.",
+	"stageDurations.averages": "Average durations",
+	"stageDurations.allHistory": "All observed history · calendar time",
+	"stageDurations.analyst": "Analyst",
+	"stageDurations.developer": "Developer",
+	"stageDurations.tester": "Tester",
+	"stageDurations.taskMetrics": "Task metrics",
+	"stageDurations.task": "Task",
+	"stageDurations.selectTask": "Select a task",
+	"stageDurations.title": "Stage durations",
+	"stageDurations.noData": "No data",
+	"stageDurations.underMinute": "< 1 min",
+	"stageDurations.minutes": "{minutes} min",
+	"stageDurations.hours": "{hours} h",
+	"stageDurations.hoursAndMinutes": "{hours} h {minutes} min",
+	"stageDurations.sample": "Tasks: {count}",
+	"stageDurations.sampleIncomplete": "Tasks: {count} · with incomplete history: {incomplete}",
+	"stageDurations.incompleteHistory": "Incomplete history",
+	"stageDurations.closedVisits": "Closed visits",
+	"stageDurations.currentVisit": "Current visit: {status}",
+	"stageDurations.ideaToStart": "Idea → start",
+	"stageDurations.ideaToFinish": "Idea → finish",
+};
+
 export const en = {
+	...stageDurations,
 	"language.label": "Language",
 	"language.auto": "Auto (Browser)",
 	"language.switchLabel": "Interface language",
@@ -798,4 +826,7 @@ export const en = {
 } as const;
 
 export type TranslationKey = keyof typeof en;
-export type TranslationDictionary = Record<TranslationKey, string>;
+type StageDurationKey = keyof typeof stageDurations;
+// Fork-only strings fall back to English in the upstream locales.
+export type TranslationDictionary = Record<Exclude<TranslationKey, StageDurationKey>, string> &
+	Partial<Record<StageDurationKey, string>>;

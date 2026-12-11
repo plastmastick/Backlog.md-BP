@@ -1697,15 +1697,15 @@ export class Core {
 
 	async loadWorkingCopyTaskIndex(
 		activeTasks?: Task[],
-		options: { includeFilenameClaims?: boolean } = {},
+		options: { includeFilenameClaims?: boolean; strictRead?: boolean } = {},
 	): Promise<TaskIdentityIndex> {
 		let suppliedActiveTasks = activeTasks;
 		while (true) {
 			const filesystem = this.fs;
 			const backlogRoot = filesystem.backlogDir;
 			const [localTasks, archivedTasks, config] = await Promise.all([
-				suppliedActiveTasks ? Promise.resolve(suppliedActiveTasks) : filesystem.listTasks(),
-				filesystem.listArchivedTasks(),
+				suppliedActiveTasks ? Promise.resolve(suppliedActiveTasks) : filesystem.listTasks(options),
+				filesystem.listArchivedTasks("all", options),
 				filesystem.loadConfig(),
 			]);
 			if (this.fs !== filesystem || backlogRoot !== filesystem.backlogDir) {
@@ -2449,6 +2449,9 @@ export class Core {
 				id: "",
 				title: input.title.trim(),
 				status: resolvedStatus,
+				...(!isDraft && {
+					statusHistory: [{ status: resolvedStatus, enteredAt: new Date(createdDate).toISOString(), initial: true }],
+				}),
 				assignee: resolvedAssignees,
 				...roles,
 				labels: normalizedLabels,

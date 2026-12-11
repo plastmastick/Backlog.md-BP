@@ -22,6 +22,7 @@ import { useTheme } from "../contexts/ThemeContext";
 import { type TranslateFn, type TranslatePluralFn, useI18n } from "../contexts/I18nContext";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useRecordLinkIndices } from "../contexts/TaskIdIndexContext";
+import { useLiveProject } from "../contexts/WorkspaceContext";
 import AcceptanceCriteriaEditor from "./AcceptanceCriteriaEditor";
 import { ProgressRing } from "./AcceptanceCriteriaProgress";
 import ActionsMenu, { type MenuAction } from "./ActionsMenu";
@@ -42,6 +43,7 @@ import TaskFileList from "./TaskFileList";
 import TaskFileViewer from "./TaskFileViewer";
 import TaskLink, { useOpenTask } from "./TaskLink";
 import TaskPageLayout, { PRIMARY_BUTTON, QUIET_CONTROL, SECONDARY_BUTTON, TaskColumns, TaskPanel, TaskSection } from "./TaskPageLayout";
+import { TaskStageDurations } from "./TaskStageDurations";
 import { DEFAULT_STATUSES } from "../../constants/index.ts";
 import { formatPriorityLabel, getPriorityOptions } from "../../utils/priority-config";
 import { getTaskTypeValues, resolveTaskTypeValue } from "../../utils/task-type-config";
@@ -244,6 +246,7 @@ export default function TaskDetails({
   const { theme } = useTheme();
   const { t, tPlural } = useI18n();
   const { apiClient, canWrite } = useBrowserAccess();
+  const liveProject = useLiveProject();
   const recordLinkIndices = useRecordLinkIndices();
   const isCreateMode = !task;
   const capabilities = useMemo(
@@ -1413,6 +1416,10 @@ export default function TaskDetails({
       </TaskSection>
 
       {hasOpenQuestions && questionsBlock}
+
+      {liveProject && mode === "preview" && task && !isOpenDraft && isWorkingCopyTask(task) && !task.branch && (
+        <TaskStageDurations task={task} />
+      )}
 
       {subtaskProgress && task && (
         <TaskSection
