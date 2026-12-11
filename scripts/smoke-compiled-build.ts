@@ -2,15 +2,17 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { formatForkVersion } from "../src/utils/version.ts";
 
 const executablePath = process.argv[2];
-const expectedVersion = process.argv[3];
+const baseVersion = process.argv[3];
 
-if (!executablePath || !expectedVersion) {
-	throw new Error("Usage: bun scripts/smoke-compiled-build.ts <executable-path> <expected-version>");
+if (!executablePath || !baseVersion) {
+	throw new Error("Usage: bun scripts/smoke-compiled-build.ts <executable-path> <base-version>");
 }
 
 const executable = resolve(executablePath);
+const expectedVersion = formatForkVersion(baseVersion);
 const operationTimeout = process.platform === "win32" ? 16000 : 8000;
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -264,6 +266,13 @@ try {
 		assert(
 			htmlResponse.headers.get("cache-control") === "no-store, max-age=0, must-revalidate",
 			"Compiled browser HTML is missing its no-store cache policy.",
+		);
+		const versionResponse = await fetchWithTimeout(`${baseUrl}/api/version`);
+		assert(versionResponse.ok, `Browser version returned ${versionResponse.status}.`);
+		const { version: browserVersion } = await versionResponse.json();
+		assert(
+			browserVersion === expectedVersion,
+			`Expected browser version ${expectedVersion}, received ${browserVersion}.`,
 		);
 
 		const html = await htmlResponse.text();

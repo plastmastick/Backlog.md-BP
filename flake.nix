@@ -224,7 +224,7 @@
                   exit 1
                 fi
 
-                test "$(BUN_JSC_useJIT=false qemu-x86_64 -cpu IvyBridge ${bunRuntime}/bin/bun "$out/lib/backlog/cli.js" --version)" = "$version"
+                test "$(BUN_JSC_useJIT=false qemu-x86_64 -cpu IvyBridge ${bunRuntime}/bin/bun "$out/lib/backlog/cli.js" --version)" = "$version+${packageJson.backlogForkSuffix}"
                 BUN_JSC_useJIT=false qemu-x86_64 -cpu IvyBridge \
                   ${bunRuntime}/bin/bun "$out/lib/backlog/cli.js" --help >/dev/null
               ''}
