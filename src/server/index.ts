@@ -18,6 +18,7 @@ import {
 	type SearchPriorityFilter,
 	type SearchResultType,
 	type Task,
+	type TaskRoles,
 	type TaskUpdateInput,
 } from "../types/index.ts";
 import { launchBrowser } from "../utils/browser-launch.ts";
@@ -36,6 +37,7 @@ import {
 import { formatValidStatuses, getCanonicalStatuses, getValidStatuses } from "../utils/status.ts";
 import { isValidTaskId } from "../utils/task-id.ts";
 import { isAmbiguousTaskIdError, LOCAL_TASK_LOOKUP_HINT, taskNotFoundMessage } from "../utils/task-path.ts";
+import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { getVersion } from "../utils/version.ts";
 
 // Regex pattern to match any prefix (letters followed by dash)
@@ -64,6 +66,18 @@ function formatErrorForWeb(message: string): string {
 }
 
 type DueDatePayloadResult = { ok: true; value: string | null | undefined } | { ok: false; error: string };
+
+function taskRoleInput(payload: TaskRoles): TaskRoles {
+	const roles: TaskRoles = {};
+	for (const { field } of TASK_ROLE_FIELDS) {
+		if (Object.hasOwn(payload, field)) roles[field] = payload[field];
+	}
+	return roles;
+}
+
+function withTaskRoles<T extends Task>(task: T): T {
+	return { ...task, ...Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, task[field] ?? null])) };
+}
 
 /**
  * Read the marker core attaches when a mutation failed after the record had already moved. The
@@ -815,7 +829,7 @@ export class BacklogServer {
 			refreshCrossBranch,
 		});
 
-		return Response.json(tasks);
+		return Response.json(tasks.map(withTaskRoles));
 	}
 
 	private async handleSearch(req: Request): Promise<Response> {
@@ -1017,6 +1031,7 @@ export class BacklogServer {
 				milestone,
 				labels: payload.labels,
 				assignee: payload.assignee,
+				...taskRoleInput(payload),
 				dependencies: payload.dependencies,
 				references: payload.references,
 				modifiedFiles: payload.modifiedFiles,
@@ -1028,8 +1043,11 @@ export class BacklogServer {
 				definitionOfDoneAdd,
 				disableDefinitionOfDoneDefaults,
 			});
-			return Response.json(createdTask, { status: 201 });
+			return Response.json(withTaskRoles(createdTask), { status: 201 });
 		} catch (error) {
+			if (error instanceof InvalidTaskRoleError) {
+				return Response.json({ error: error.message, field: error.field }, { status: 400 });
+			}
 			if (isCreateLockError(error)) {
 				const message = error instanceof Error ? error.message : "Failed to create task";
 				return Response.json({ error: message }, { status: 409 });
@@ -1077,7 +1095,7 @@ export class BacklogServer {
 		const resolved = await this.resolveDetailTask(taskId);
 		if (resolved instanceof Response) return resolved;
 		await this.ensureServicesReady();
-		return Response.json(await loadTaskDetail(this.core, resolved, { includeCrossBranch: true }));
+		return Response.json(withTaskRoles(await loadTaskDetail(this.core, resolved, { includeCrossBranch: true })));
 	}
 
 	private async handleUpdateTask(req: Request, taskId: string): Promise<Response> {
@@ -1085,7 +1103,7 @@ export class BacklogServer {
 		const dueDate = parseDueDatePayload(updates?.dueDate, true);
 		if (!dueDate.ok) return Response.json({ error: dueDate.error }, { status: 400 });
 
-		const updateInput: TaskUpdateInput = {};
+		const updateInput: TaskUpdateInput = taskRoleInput(updates);
 		for (const [field, inputField] of [
 			["definitionOfDoneRemove", "removeDefinitionOfDone"],
 			["definitionOfDoneCheck", "checkDefinitionOfDone"],
@@ -1203,8 +1221,11 @@ export class BacklogServer {
 			const updatedTask = isDraftId(taskId)
 				? (await this.core.editTaskOrDraft(taskId, updateInput)).task
 				: await this.core.updateTaskFromInput(taskId, updateInput);
-			return Response.json(updatedTask);
+			return Response.json(withTaskRoles(updatedTask));
 		} catch (error) {
+			if (error instanceof InvalidTaskRoleError) {
+				return Response.json({ error: error.message, field: error.field }, { status: 400 });
+			}
 			const message = formatErrorForWeb(error instanceof Error ? error.message : "Failed to update task");
 			// Editing a task into the Draft status demotes it, so the same "already moved" report the
 			// demote endpoint makes applies here: refresh, and do not invite a retry.

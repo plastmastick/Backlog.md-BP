@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isReadOnlyTask, isWorkingCopyTask, type AcceptanceCriterion, type Milestone, type Task, type TaskComment } from "../../types";
+import {
+  isReadOnlyTask, isWorkingCopyTask, type AcceptanceCriterion, type Milestone, type Task, type TaskComment, type TaskRoles,
+} from "../../types";
 import { type TaskDetail, taskDependencyGraph, taskReadiness } from "../../core/task-detail";
 import Modal from "./Modal";
-import { apiClient, NetworkError, readDemotionFailureCause, readMovedFailureState } from "../lib/api";
+import { apiClient, ApiError, NetworkError, readDemotionFailureCause, readMovedFailureState } from "../lib/api";
 import { useTheme } from "../contexts/ThemeContext";
 import MDEditor from "@uiw/react-md-editor";
 import AcceptanceCriteriaEditor from "./AcceptanceCriteriaEditor";
@@ -44,6 +46,27 @@ interface Props {
 }
 
 type Mode = "preview" | "edit" | "create";
+
+const TASK_ROLE_FIELDS = [
+  ["taskAuthor", "Автор задачи"],
+  ["taskAnalyst", "Аналитик"],
+  ["taskDeveloper", "Разработчик"],
+  ["taskTester", "Тестировщик"],
+] as const satisfies readonly [keyof TaskRoles, string][];
+
+type TaskRoleField = (typeof TASK_ROLE_FIELDS)[number][0];
+
+const readRoleValues = (task?: TaskRoles) => ({
+  taskAuthor: task?.taskAuthor ?? "",
+  taskAnalyst: task?.taskAnalyst ?? "",
+  taskDeveloper: task?.taskDeveloper ?? "",
+  taskTester: task?.taskTester ?? "",
+});
+
+const buildRoleForm = (task?: TaskRoles) => {
+  const saved = readRoleValues(task);
+  return { saved, initial: saved, values: saved };
+};
 
 type TaskUpdatePayload = Omit<Partial<Task>, "dueDate" | "project"> & {
 	dueDate?: string | null;
@@ -214,8 +237,10 @@ export const TaskDetailsModal: React.FC<Props> = ({
   const formBaselineRef = useRef<TaskDetailsFormState | null>(null);
   const activeDemotionRequest = useRef<{ identity: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const saveInFlight = useRef(false);
   const [demoting, setDemoting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{ message: string; field?: TaskRoleField } | null>(null);
 
   // Title field for create mode
   const [title, setTitle] = useState(task?.title || "");
@@ -384,6 +409,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
   // Sidebar metadata (inline edit)
   const [status, setStatus] = useState(isDraftMode ? "Draft" : (task?.status || (availableStatuses?.[0] || "To Do")));
   const [assignee, setAssignee] = useState<string[]>(task?.assignee || createModeAssignee);
+  const [roleForm, setRoleForm] = useState(() => buildRoleForm(task));
   const [labels, setLabels] = useState<string[]>(task?.labels || []);
   const [priority, setPriority] = useState<string>(task?.priority || "");
   const [taskType, setTaskType] = useState<string>(task?.type || "");
@@ -468,10 +494,17 @@ export const TaskDetailsModal: React.FC<Props> = ({
       notes !== baseline.notes ||
       finalSummary !== baseline.finalSummary ||
       dueDate !== baseline.dueDate ||
+      TASK_ROLE_FIELDS.some(([field]) => roleForm.values[field] !== roleForm.initial[field]) ||
       JSON.stringify(criteria) !== baseline.criteria ||
       JSON.stringify(definitionOfDone) !== baseline.definitionOfDone
     );
-  }, [title, description, plan, notes, finalSummary, dueDate, criteria, definitionOfDone, baseline]);
+  }, [title, description, plan, notes, finalSummary, dueDate, roleForm, criteria, definitionOfDone, baseline]);
+
+  const startEditing = () => {
+    setRoleForm((current) => ({ ...current, initial: current.saved, values: current.saved }));
+    setSaveError(null);
+    setMode("edit");
+  };
 
   useEffect(() => {
     modeRef.current = mode;
@@ -508,12 +541,15 @@ export const TaskDetailsModal: React.FC<Props> = ({
       if (!isReadOnly && e.key.toLowerCase() === "e" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
-        setMode("edit");
+        startEditing();
       }
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true } as any);
-  }, [mode, title, description, plan, notes, finalSummary, criteria, definitionOfDone, status, availableStatuses, isReadOnly]);
+  }, [
+    mode, title, description, plan, notes, finalSummary, criteria, definitionOfDone, status, availableStatuses,
+    isReadOnly, roleForm, demoting,
+  ]);
 
   // Reset local state when task changes or modal opens
   useEffect(() => {
@@ -569,6 +605,8 @@ export const TaskDetailsModal: React.FC<Props> = ({
       setAssignee((current) =>
         preserveDirtyRefreshValue(current, previousFormState.assignee, nextFormState.assignee, areJsonEqual),
       );
+      // Refresh what the read view shows without changing the open editor's baseline or input.
+      setRoleForm((current) => ({ ...current, saved: readRoleValues(task) }));
       setLabels((current) =>
         preserveDirtyRefreshValue(current, previousFormState.labels, nextFormState.labels, areJsonEqual),
       );
@@ -616,6 +654,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
     setDefinitionOfDone(nextFormState.definitionOfDone);
     setStatus(nextFormState.status);
     setAssignee(nextFormState.assignee);
+    setRoleForm(buildRoleForm(task));
     setLabels(nextFormState.labels);
     setPriority(nextFormState.priority);
     setTaskType(nextFormState.taskType);
@@ -631,6 +670,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
     previousIsOpen.current = isOpen;
     formBaselineRef.current = nextFormState;
     setError(null);
+    setSaveError(null);
   }, [task, isOpen, isCreateMode, isDraftMode, availableStatuses, defaultDefinitionOfDone, createModeAssignee]);
 
   const refreshAfterCommentChange = useCallback(() => {
@@ -676,11 +716,12 @@ export const TaskDetailsModal: React.FC<Props> = ({
   };
 
   const handleCancelEdit = () => {
-    if (demoting) return;
+    if (demoting || saveInFlight.current) return;
     if (isDirty) {
       const confirmDiscard = window.confirm("Discard unsaved changes?");
       if (!confirmDiscard) return;
     }
+    setSaveError(null);
     if (isCreateMode) {
       // In create mode, close the modal on cancel
       onClose();
@@ -795,17 +836,18 @@ export const TaskDetailsModal: React.FC<Props> = ({
   };
 
   const handleSave = async () => {
-    if (demoting) return;
-    setSaving(true);
+    if (demoting || saveInFlight.current) return;
     setError(null);
+    setSaveError(null);
 
     // Validation for create mode
     if (isCreateMode && !title.trim()) {
       setError("Title is required");
-      setSaving(false);
       return;
     }
 
+    saveInFlight.current = true;
+    setSaving(true);
     try {
       const taskData: TaskUpdatePayload = {
         title: title.trim(),
@@ -827,6 +869,14 @@ export const TaskDetailsModal: React.FC<Props> = ({
         dueDate: dueDate.trim().length > 0 ? dueDate.trim() : isCreateMode ? undefined : null,
       };
 
+      for (const [field] of TASK_ROLE_FIELDS) {
+        const value = roleForm.values[field];
+        const initial = roleForm.initial[field];
+        if (value === initial) continue;
+        if (value.trim()) taskData[field] = value;
+        else if (initial) taskData[field] = null;
+      }
+
       // Like type, project is only sent from the create form. On edit the sidebar select
       // persists immediately through handleInlineMetaUpdate, so including it here would
       // re-send a value the form never showed -- clearing a stale project when none are
@@ -845,12 +895,21 @@ export const TaskDetailsModal: React.FC<Props> = ({
       } else if (task) {
         Object.assign(taskData, buildDefinitionOfDoneEditPayload());
         // Update existing task
-        await apiClient.updateTask(task.id, taskData);
+        const savedTask = await apiClient.updateTask(task.id, taskData);
+        setRoleForm(buildRoleForm(savedTask));
         setMode("preview");
         if (onSaved) await onSaved();
         setCommentsChanged(false);
       }
     } catch (err) {
+      if (err instanceof NetworkError) {
+        setSaveError({
+          message: isCreateMode
+            ? "Ответ о сохранении не получен. Если карточка появилась в списке, откройте её и проверьте данные перед повтором."
+            : "Ответ о сохранении не получен. Перед повтором откройте карточку заново и проверьте, сохранились ли изменения.",
+        });
+        return;
+      }
       // Extract and display the error message from API response
       let errorMessage = 'Failed to save task';
 
@@ -862,8 +921,13 @@ export const TaskDetailsModal: React.FC<Props> = ({
         errorMessage = err;
       }
 
-      setError(errorMessage);
+      const data = err instanceof ApiError && err.status === 400 ? err.data : undefined;
+      const field = typeof data === "object" && data !== null && "field" in data
+        ? TASK_ROLE_FIELDS.find(([key]) => key === data.field)?.[0]
+        : undefined;
+      setSaveError({ message: errorMessage, field });
     } finally {
+      saveInFlight.current = false;
       setSaving(false);
     }
   };
@@ -1108,7 +1172,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
     <Modal
       isOpen={isOpen}
       onClose={() => {
-		if (demoting) return;
+		if (demoting || saveInFlight.current) return;
         // When in edit mode, confirm closing if dirty
         if (mode === "edit" && isDirty) {
           if (!window.confirm("Discard unsaved changes and close?")) return;
@@ -1138,7 +1202,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
 		          )}
 		          {mode === "preview" && !isCreateMode && !isReadOnly ? (
 		            <button
-		              onClick={() => setMode("edit")}
+		              onClick={startEditing}
 		              disabled={demoting}
 		              className="inline-flex items-center px-3 py-2 sm:px-4 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-offset-2 dark:focus:ring-offset-gray-900 transition-colors duration-200"
 		              title="Edit"
@@ -1153,7 +1217,7 @@ export const TaskDetailsModal: React.FC<Props> = ({
             <div className="flex items-center gap-2">
 	              <button
 		                onClick={handleCancelEdit}
-		                disabled={demoting}
+		                disabled={demoting || saving}
 		                className="inline-flex items-center px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-offset-2 dark:focus:ring-offset-gray-900 transition-colors duration-200"
 		                title="Cancel"
 		              >
@@ -1180,6 +1244,11 @@ export const TaskDetailsModal: React.FC<Props> = ({
     >
       {error && (
         <div role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</div>
+      )}
+      {saveError && (
+        <div id="task-save-error" role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+          {saveError.message}
+        </div>
       )}
 
 		<fieldset disabled={demoting} className="contents" aria-busy={demoting}>
@@ -1802,6 +1871,44 @@ export const TaskDetailsModal: React.FC<Props> = ({
               disabled={isReadOnly}
             />
           </div>
+
+          {/* Participant roles are independent of assignees. */}
+          <section aria-label="Роли участников" className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3">
+            <SectionHeader title="Роли участников" />
+            {mode === "preview" ? (
+              <dl className="space-y-2">
+                {TASK_ROLE_FIELDS.map(([field, label]) => (
+                  <div key={field}>
+                    <dt className="text-xs font-medium text-gray-600 dark:text-gray-300">{label}</dt>
+                    <dd className="break-words whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100">
+                      {roleForm.saved[field] || "Не назначен"}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <div className="space-y-3">
+                {TASK_ROLE_FIELDS.map(([field, label]) => (
+                  <label key={field} className="block text-xs font-medium text-gray-600 dark:text-gray-300">
+                    {label}
+                    <input
+                      name={field}
+                      type="text"
+                      value={roleForm.values[field]}
+                      disabled={isReadOnly || saving}
+                      aria-invalid={saveError?.field === field || undefined}
+                      aria-describedby={saveError?.field === field ? "task-save-error" : undefined}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setRoleForm((current) => ({ ...current, values: { ...current.values, [field]: value } }));
+                      }}
+                      className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+          </section>
 
           {/* Labels */}
           <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3">

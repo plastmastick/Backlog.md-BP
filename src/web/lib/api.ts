@@ -171,9 +171,7 @@ export class ApiClient {
 						"Content-Type": "application/json",
 						...options.headers,
 					},
-				});
-
-				clearTimeout(timeoutId);
+				}).finally(() => clearTimeout(timeoutId));
 
 				if (!response.ok) {
 					let errorData: unknown = null;
@@ -218,6 +216,17 @@ export class ApiClient {
 		const response = await this.fetchWithRetry(url, options);
 		return response.json();
 	}
+
+	private async saveTask(url: string, options: RequestInit): Promise<Task> {
+		// A failed response does not imply the write failed. Never replay a task save automatically.
+		const response = await this.fetchWithoutRetry(url, options);
+		try {
+			return await response.json();
+		} catch {
+			throw new NetworkError("Could not read the task save response");
+		}
+	}
+
 	async fetchTasks(options?: {
 		status?: string;
 		excludeStatus?: string | string[];
@@ -332,14 +341,14 @@ export class ApiClient {
 	}
 
 	async createTask(task: Omit<Task, "id" | "createdDate">): Promise<Task> {
-		return this.fetchJson<Task>(`${API_BASE}/tasks`, {
+		return this.saveTask(`${API_BASE}/tasks`, {
 			method: "POST",
 			body: JSON.stringify(task),
 		});
 	}
 
 	async updateTask(id: string, updates: TaskUpdateRequest): Promise<Task> {
-		return this.fetchJson<Task>(`${API_BASE}/tasks/${id}`, {
+		return this.saveTask(`${API_BASE}/tasks/${id}`, {
 			method: "PUT",
 			body: JSON.stringify(updates),
 		});

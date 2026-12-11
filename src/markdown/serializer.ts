@@ -1,5 +1,6 @@
 import type { AcceptanceCriterion, Decision, Document, Task } from "../types/index.ts";
 import { normalizeAssignee } from "../utils/assignee.ts";
+import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { stringifyFrontmatter } from "./frontmatter.ts";
 import {
 	AcceptanceCriteriaManager,
@@ -54,6 +55,9 @@ export function serializeTask(task: Task, originalContent = ""): string {
 		title: task.title,
 		status: task.status,
 		assignee: task.assignee,
+		...Object.fromEntries(
+			TASK_ROLE_FIELDS.map(({ field, key }) => [key, task[field]?.trim() ? task[field] : undefined]),
+		),
 		reporter: task.reporter || undefined,
 		created_date: task.createdDate,
 		updated_date: task.updatedDate || undefined,

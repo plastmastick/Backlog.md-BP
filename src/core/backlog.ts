@@ -99,6 +99,7 @@ import {
 	normalizeTaskIdentity,
 	taskIdsEqual,
 } from "../utils/task-path.ts";
+import { normalizeTaskRoles, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { applyTaskFilters, createTaskSearchIndex } from "../utils/task-search.ts";
 import { sortByOrdinal } from "../utils/task-sorting.ts";
 import { attachSubtaskSummaries, findDirectSubtasks } from "../utils/task-subtasks.ts";
@@ -304,6 +305,7 @@ function buildUpdatedDateComparableTask(task: Task): Record<string, unknown> {
 		reporter: task.reporter,
 		createdDate: task.createdDate,
 		dueDate: task.dueDate,
+		...Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, task[field] ?? undefined])),
 		labels: task.labels ?? [],
 		milestone: task.milestone,
 		dependencies: task.dependencies ?? [],
@@ -2168,6 +2170,7 @@ export class Core {
 		if (!input.title || input.title.trim().length === 0) {
 			throw new Error("Title is required to create a task.");
 		}
+		const roles = normalizeTaskRoles(input);
 		assertSectionInputsSafe(input);
 
 		// Determine if this is a draft BEFORE generating the ID
@@ -2258,6 +2261,7 @@ export class Core {
 				title: input.title.trim(),
 				status: resolvedStatus,
 				assignee: resolvedAssignees,
+				...roles,
 				labels: normalizedLabels,
 				dependencies: validDependencies,
 				references: normalizedReferences,
@@ -2412,6 +2416,7 @@ export class Core {
 		input: TaskUpdateInput,
 		statusResolver: (status: string) => Promise<string>,
 	): Promise<{ task: Task; mutated: boolean }> {
+		const roles = normalizeTaskRoles(input);
 		assertSectionInputsSafe(input);
 		if (
 			input.acceptanceCriteria !== undefined ||
@@ -2429,6 +2434,13 @@ export class Core {
 			assertValidChecklistMarks(task.rawContent ?? "", "DOD");
 		}
 		let mutated = false;
+		for (const { field } of TASK_ROLE_FIELDS) {
+			const role = roles[field];
+			if (role !== undefined && role !== (task[field] ?? null)) {
+				task[field] = role;
+				mutated = true;
+			}
+		}
 
 		const applyStringField = (
 			value: string | undefined,
