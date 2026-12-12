@@ -704,6 +704,7 @@ export function AppContent({
       layout={layout}
       tasks={tasksPageTasks}
       statuses={statuses}
+      boardStatusGroups={canWrite ? config?.boardStatusGroups : undefined}
       availableLabels={availableLabels}
       milestones={milestoneFilterOptions}
       milestoneEntities={milestoneEntities}

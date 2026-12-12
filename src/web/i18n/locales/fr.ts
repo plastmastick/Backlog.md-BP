@@ -222,6 +222,10 @@ export const fr = {
 	"tasks.readOnlyBranch": "Tâche en lecture seule issue de la branche {branch}",
 
 	"board.allTasksLane": "Toutes les tâches",
+	"board.showGroupStages": "Afficher les étapes de {group}",
+	"board.hideGroupStages": "Masquer les étapes de {group}",
+	"board.showOnlyStage": "Afficher uniquement {stage}",
+	"board.clearGroupStageFilter": "Effacer le filtre des étapes de {group}",
 	"board.noMilestoneLane": "Aucun jalon",
 	"board.taskSelection": "Sélection de tâches",
 	"board.selectedCount": "{count} sélectionnée(s)",

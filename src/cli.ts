@@ -5495,10 +5495,15 @@ addHelpSchema(configCmd.command("set <key> <value>"), {
 		{ name: "key", description: `Configuration key to update (${choiceType(CONFIG_SET_KEYS)})` },
 		{ name: "value", description: "New value (parsed according to key type)" },
 	],
+	notes: [
+		"board_status_groups accepts a JSON array of {title, stages: [{status, title}]} groups for the live web board. Each group needs at least two distinct configured statuses; a status can appear only once. Use [] for a flat board.",
+		'In Windows PowerShell 5.1, escape JSON double quotes as \\" inside the single-quoted argument when calling backlog.exe.',
+	],
 	examples: [
 		'backlog config set defaultEditor "code --wait"',
 		"backlog config set autoCommit true",
 		'backlog config set defaultAssignee "@alice,@bob"',
+		`backlog config set board_status_groups '[{"title":"Work","stages":[{"status":"To Do","title":"Queue"},{"status":"In Progress","title":"Active"}]}]'`,
 	],
 })
 	.description("set a configuration value")

@@ -60,6 +60,142 @@ describe("Config commands", () => {
 			expect(saved).toContain(comment);
 	});
 
+	it("sets, reads, preserves, and disables status groups through the CLI", async () => {
+		const path = core.filesystem.configFilePath;
+		const config = await core.filesystem.loadConfig();
+		if (!config) throw new Error("Missing fixture config");
+		await core.filesystem.saveConfig({ ...config, statuses: ["Ready", "Peer Check", "Done"] });
+		const { filePath } = await core.createTaskFromInput({ title: "Sample work item", status: "Peer Check" }, false);
+		if (!filePath) throw new Error("Missing fixture task");
+		const originalTask = await Bun.file(filePath).text();
+		const grouped = [
+			{
+				title: "  Delivery  ",
+				stages: [
+					{ status: "p E E r\tCHECK", title: " Check " },
+					{ status: "READY", title: "Prepare" },
+				],
+			},
+		];
+		const canonical = [
+			{
+				title: "Delivery",
+				stages: [
+					{ status: "Peer Check", title: "Check" },
+					{ status: "Ready", title: "Prepare" },
+				],
+			},
+		];
+		const run = (...args: string[]) => $`bun ${CLI_PATH} config ${args}`.cwd(TEST_DIR).nothrow().quiet();
+		expect((await run("set", "board_status_groups", JSON.stringify(grouped))).exitCode).toBe(0);
+		expect((await run("set", "hideEmptyColumns", "true")).exitCode).toBe(0);
+		const saved = await Bun.file(path).text();
+		expect((Bun.YAML.parse(saved) as Record<string, unknown>).board_status_groups).toEqual(canonical);
+		const get = await run("get", "board_status_groups");
+		expect(get.exitCode).toBe(0);
+		expect(JSON.parse(get.stdout.toString())).toEqual(canonical);
+		const list = await run("list");
+		expect(list.exitCode).toBe(0);
+		expect(list.stdout.toString()).toContain(`board_status_groups: ${JSON.stringify(canonical)}`);
+
+		const duplicate = [
+			...grouped,
+			{
+				title: "Second group",
+				stages: [
+					{ status: " peercheck ", title: "Verify" },
+					{ status: "Done", title: "Finish" },
+				],
+			},
+		];
+		for (const value of ["[", JSON.stringify(duplicate)]) {
+			const invalid = await run("set", "board_status_groups", value);
+			expect(invalid.exitCode).not.toBe(0);
+			expect(invalid.stderr.toString()).toContain("board_status_groups");
+			expect(await Bun.file(path).text()).toBe(saved);
+		}
+		const disabled = await run("set", "board_status_groups", "[]");
+		expect(disabled.exitCode).toBe(0);
+		expect((await core.filesystem.loadConfig({ useCache: false }))?.boardStatusGroups).toEqual([]);
+		expect(await Bun.file(filePath).text()).toBe(originalTask);
+	});
+
+	it("rejects a saved status change that would break a group reference", async () => {
+		const path = core.filesystem.configFilePath;
+		const original = `project_name: P
+statuses: [Ready, Peer Check, Done]
+board_status_groups:
+  - title: Delivery
+    stages:
+      - status: Ready
+        title: Prepare
+      - status: peercheck
+        title: Verify
+`;
+		await Bun.write(path, original);
+		const config = await core.filesystem.loadConfig({ useCache: false });
+		if (!config) throw new Error("Missing fixture config");
+		expect(config.boardStatusGroups?.[0]?.stages[1]?.status).toBe("Peer Check");
+		await expect(core.filesystem.saveConfig({ ...config, statuses: ["Ready", "Done"] })).rejects.toThrow("Peer Check");
+		expect(await Bun.file(path).text()).toBe(original);
+		await core.filesystem.saveConfig({ ...config, statuses: ["Ready", "PEER CHECK", "Done"] });
+		const renamed = await core.filesystem.loadConfig({ useCache: false });
+		expect(renamed?.boardStatusGroups?.[0]?.stages[1]?.status).toBe("PEER CHECK");
+		await core.filesystem.saveConfig({ ...config, statuses: ["Ready", "Done"], boardStatusGroups: [] });
+		const disabled = await core.filesystem.loadConfig({ useCache: false });
+		expect(disabled?.statuses).toEqual(["Ready", "Done"]);
+		expect(disabled?.boardStatusGroups).toEqual([]);
+	});
+
+	it("ignores the whole group setting for an invalid YAML value, without changing project statuses", () => {
+		const statuses = ["Prepared", "Reviewed", "Released", "Archived"];
+		const valid = {
+			title: "Delivery",
+			stages: [
+				{ status: "Prepared", title: "Prepare" },
+				{ status: "Reviewed", title: "Review" },
+			],
+		};
+		const validOther = {
+			title: "History",
+			stages: [
+				{ status: "Released", title: "Publish" },
+				{ status: "Archived", title: "Archive" },
+			],
+		};
+		const configSource = `project_name: P\nstatuses: ${JSON.stringify(statuses)}\n`;
+		expect(core.filesystem.parseConfig(configSource).boardStatusGroups).toBeUndefined();
+		expect(core.filesystem.parseConfig(`${configSource}board_status_groups: []`).boardStatusGroups).toEqual([]);
+		expect(
+			core.filesystem.parseConfig(`${configSource}board_status_groups: ${JSON.stringify([valid, validOther])}`)
+				.boardStatusGroups,
+		).toEqual([valid, validOther]);
+		for (const [reason, value] of [
+			["expected list", valid],
+			["blank group label", [valid, { ...validOther, title: "\t " }]],
+			["multiline group label", [valid, { ...validOther, title: "\nHistory" }]],
+			["duplicate group label", [valid, { ...validOther, title: " delivery " }]],
+			["too few stages", [valid, { ...validOther, stages: validOther.stages.slice(0, 1) }]],
+			[
+				"unknown status",
+				[valid, { ...validOther, stages: [{ status: "Missing", title: "Publish" }, validOther.stages[1]] }],
+			],
+			[
+				"duplicate stage label",
+				[valid, { ...validOther, stages: [{ status: "Released", title: " archive " }, validOther.stages[1]] }],
+			],
+			[
+				"non-string stage title",
+				[valid, { ...validOther, stages: [{ status: "Released", title: 2 }, validOther.stages[1]] }],
+			],
+			["nested group", [valid, { ...validOther, stages: [validOther, validOther.stages[1]] }]],
+		] as const) {
+			const config = core.filesystem.parseConfig(`${configSource}board_status_groups: ${JSON.stringify(value)}`);
+			expect(config.boardStatusGroups, reason).toBeUndefined();
+			expect(config.statuses, reason).toEqual(statuses);
+		}
+	});
+
 	it("keeps comments when replacing or clearing known settings", async () => {
 		const path = core.filesystem.configFilePath;
 		await Bun.write(

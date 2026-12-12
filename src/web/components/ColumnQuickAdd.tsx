@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
 
 interface ColumnQuickAddProps {
-	status: string;
+	columnTitle: string;
 	isOpen: boolean;
 	onOpen: () => void;
 	onClose: () => void;
@@ -15,7 +15,7 @@ interface ColumnQuickAddProps {
  * Pressing Enter submits a task directly into the column's status (and lane milestone when active);
  * pressing Escape dismisses the composer without leaving the board.
  */
-export default function ColumnQuickAdd({ status, isOpen, onOpen, onClose, onSubmit }: ColumnQuickAddProps) {
+export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, onSubmit }: ColumnQuickAddProps) {
 	const { t } = useI18n();
 	const [draftTitle, setDraftTitle] = useState("");
 	const [isSubmitting, setIsSubmitting] = useState(false);
@@ -86,7 +86,7 @@ export default function ColumnQuickAdd({ status, isOpen, onOpen, onClose, onSubm
 				disabled={isSubmitting}
 				onChange={(event) => setDraftTitle(event.target.value)}
 				onKeyDown={handleKeyDown}
-				aria-label={t("board.addTaskToColumn", { status })}
+				aria-label={t("board.addTaskToColumn", { status: columnTitle })}
 				placeholder={t("board.quickAddPlaceholder")}
 				className="w-full resize-none bg-transparent text-[13px] leading-snug text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
 			/>

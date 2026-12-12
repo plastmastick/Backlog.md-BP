@@ -223,6 +223,10 @@ export const it = {
 	"tasks.readOnlyBranch": "Attività di sola lettura dal branch {branch}",
 
 	"board.allTasksLane": "Tutte le attività",
+	"board.showGroupStages": "Mostra le fasi in {group}",
+	"board.hideGroupStages": "Nascondi le fasi in {group}",
+	"board.showOnlyStage": "Mostra solo {stage}",
+	"board.clearGroupStageFilter": "Rimuovi il filtro delle fasi in {group}",
 	"board.noMilestoneLane": "Nessuna milestone",
 	"board.taskSelection": "Selezione attività",
 	"board.selectedCount": "{count} selezionate",

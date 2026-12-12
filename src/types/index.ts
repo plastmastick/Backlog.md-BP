@@ -542,12 +542,16 @@ export interface PrefixConfig {
 	task: string;
 }
 
+export type BoardStatusGroup = { title: string; stages: { status: string; title: string }[] };
+
 export interface BacklogConfig {
 	projectName: string;
 	/** Assignees applied to new tasks when none are provided. Empty or unset means no default. */
 	defaultAssignee?: string[];
 	defaultReporter?: string;
 	statuses: string[];
+	/** Visual grouping of real project statuses on the live web board. */
+	boardStatusGroups?: BoardStatusGroup[];
 	decisionStatuses?: string[];
 	labels: string[];
 	/** Allowed task types. Defaults to DEFAULT_TASK_TYPES when not configured. */

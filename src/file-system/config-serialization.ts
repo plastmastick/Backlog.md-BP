@@ -22,6 +22,8 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 		default_reporter: config.defaultReporter || undefined,
 		default_status: config.defaultStatus || undefined,
 		statuses: config.statuses,
+		// An unreadable manual layout remains in YAML until explicitly replaced, including with [].
+		...(config.boardStatusGroups === undefined ? {} : { board_status_groups: config.boardStatusGroups }),
 		decision_statuses: config.decisionStatuses,
 		labels: config.labels,
 		types: config.types?.length ? config.types : undefined,
@@ -55,6 +57,7 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 		const mapping = document.contents;
 		const previous = document.toJS() as Record<string, unknown>;
 		for (const [key, value] of Object.entries(values)) {
+			const flow = key !== "board_status_groups" && Array.isArray(value);
 			const pairs = mapping.items.filter((pair) => isScalar(pair.key) && pair.key.value === key);
 			const pair = pairs.at(-1);
 			let hasAlias = false;
@@ -71,12 +74,12 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 				}
 				mapping.items = mapping.items.filter((item) => !pairs.includes(item));
 			} else if (!pair) {
-				document.set(key, document.createNode(value, { flow: Array.isArray(value) }));
+				document.set(key, document.createNode(value, { flow }));
 			} else if (hasAlias || !isDeepStrictEqual(previous[key], value)) {
 				if (isScalar(pair.value) && !Array.isArray(value)) {
 					pair.value.value = value;
 				} else {
-					const replacement = document.createNode(value, { flow: Array.isArray(value) });
+					const replacement = document.createNode(value, { flow });
 					const comments = commentsIn(pair.value);
 					if (comments) replacement.commentBefore = comments;
 					if (

@@ -148,9 +148,12 @@ const setSelectValue = async (select: HTMLElement, value: string) => {
 	await selectComboboxOption(select, value);
 };
 
-const typeInto = async (input: HTMLInputElement, value: string) => {
+const typeInto = async (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
 	await act(async () => {
-		Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
+		const prototype = input instanceof window.HTMLTextAreaElement
+			? window.HTMLTextAreaElement.prototype
+			: window.HTMLInputElement.prototype;
+		Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(input, value);
 		input.dispatchEvent(new window.Event("input", { bubbles: true }));
 		await Promise.resolve();
 	});
@@ -461,6 +464,20 @@ describe("Tasks page layouts", () => {
 		await click(layoutLink(container, "Board"));
 		expect(container.textContent).toContain("No tasks match these filters");
 		expect(boardTaskIds(container)).toEqual([]);
+	});
+
+	it("keeps a quick-add draft while a search matches nothing on a flat board", async () => {
+		const container = renderPage("/board");
+		await click(button(container, "Add task"));
+		const draft = container.querySelector("textarea")!;
+		await typeInto(draft, "Unsubmitted sample");
+		const searchBox = container.querySelector<HTMLInputElement>("input[aria-label='Search tasks']")!;
+		await typeInto(searchBox, "zzqqxx");
+		expect(container.textContent).toContain("No tasks match these filters");
+		expect(draft.closest("[hidden]")).not.toBeNull();
+		await typeInto(searchBox, "");
+		expect(container.querySelector("textarea")?.value).toBe("Unsubmitted sample");
+		expect(draft.closest("[hidden]")).toBeNull();
 	});
 
 	it("clears every filter but keeps the search, lanes and unrelated parameters", async () => {

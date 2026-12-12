@@ -223,6 +223,10 @@ export const es = {
 	"tasks.readOnlyBranch": "Tarea de solo lectura de la rama {branch}",
 
 	"board.allTasksLane": "Todas las tareas",
+	"board.showGroupStages": "Mostrar etapas en {group}",
+	"board.hideGroupStages": "Ocultar etapas en {group}",
+	"board.showOnlyStage": "Mostrar solo {stage}",
+	"board.clearGroupStageFilter": "Quitar el filtro de etapas en {group}",
 	"board.noMilestoneLane": "Sin hito",
 	"board.taskSelection": "Selección de tareas",
 	"board.selectedCount": "{count} seleccionadas",

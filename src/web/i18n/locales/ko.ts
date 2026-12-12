@@ -223,6 +223,10 @@ export const ko = {
 	"tasks.readOnlyBranch": "{branch} 브랜치의 읽기 전용 작업",
 
 	"board.allTasksLane": "전체 작업",
+	"board.showGroupStages": "{group}의 단계 표시",
+	"board.hideGroupStages": "{group}의 단계 숨기기",
+	"board.showOnlyStage": "{stage}만 표시",
+	"board.clearGroupStageFilter": "{group}의 단계 필터 해제",
 	"board.noMilestoneLane": "마일스톤 없음",
 	"board.taskSelection": "작업 선택",
 	"board.selectedCount": "{count}개 선택됨",

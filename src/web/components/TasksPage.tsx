@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import type { Milestone, Task } from "../../types";
+import type { BoardStatusGroup, Milestone, Task } from "../../types";
 import { collectAvailableLabels } from "../../utils/label-filter.ts";
 import { applyTaskFilters, createTaskSearchIndex } from "../../utils/task-search.ts";
 import { createTaskHierarchy } from "../../utils/task-subtasks.ts";
@@ -43,6 +43,7 @@ interface TasksPageProps {
 	/** Every task the page can show before its filters. */
 	tasks: Task[];
 	statuses: string[];
+	boardStatusGroups?: BoardStatusGroup[];
 	availableLabels: string[];
 	/** The milestone IDs the Milestone filter offers. */
 	milestones: string[];
@@ -87,6 +88,7 @@ export default function TasksPage({
 	layout,
 	tasks,
 	statuses,
+	boardStatusGroups,
 	availableLabels,
 	milestones,
 	milestoneEntities,
@@ -457,8 +459,8 @@ export default function TasksPage({
 						{showsNoMatches && (
 							<p className="panel-gutter py-10 text-center text-sm text-ink-2">{t("tasks.noTasksMatch")}</p>
 						)}
-						{/* Hidden rather than removed while nothing matches, so groups and lanes keep their open state. */}
-						<div hidden={showsNoMatches} className="flex grow flex-col">
+						{/* Keep the layout mounted while nothing matches; on the board, a focused stage can still be reset. */}
+						<div hidden={layout === "list" && showsNoMatches} className="flex grow flex-col">
 							{layout === "list" ? (
 								<TaskList
 									tasks={visibleTasks}
@@ -484,6 +486,8 @@ export default function TasksPage({
 									onTasksUpdated={onTasksUpdated}
 									allowQuickCreate={Boolean(newTask)}
 									statuses={statuses}
+									boardStatusGroups={boardStatusGroups}
+									showsNoMatches={showsNoMatches}
 									isLoading={isLoading}
 									milestoneEntities={milestoneEntities}
 									archivedMilestones={archivedMilestones}

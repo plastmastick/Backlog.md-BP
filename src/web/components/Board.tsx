@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { type Milestone, type Task } from '../../types';
+import { type BoardStatusGroup, type Milestone, type Task } from '../../types';
 import { type ReorderTaskPayload } from '../lib/api';
 import {
   buildLanes,
@@ -16,9 +16,10 @@ import { useBrowserAccess } from '../contexts/BrowserAccessContext';
 import { useI18n } from '../contexts/I18nContext';
 import { type TaskNesting, useSubtaskLevels } from '../lib/task-nesting';
 import MilestoneProgress from './MilestoneProgress';
-import TaskColumn from './TaskColumn';
+import TaskColumn, { COLUMN_ACTION_BUTTON } from './TaskColumn';
 import { BoardLoadingSkeleton } from './BoardLoadingSkeleton';
 import SelectPopover from './ui/SelectPopover';
+import { ChevronRightIcon, CloseIcon } from './ui/icons';
 
 interface BoardProps {
   /** Every task of the page. Lanes are built from all of them, and moves look tasks up here. */
@@ -32,6 +33,8 @@ interface BoardProps {
   onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
   allowQuickCreate?: boolean;
   statuses: string[];
+  boardStatusGroups?: BoardStatusGroup[];
+  showsNoMatches?: boolean;
   isLoading: boolean;
   milestoneEntities: Milestone[];
   archivedMilestones: Milestone[];
@@ -47,8 +50,8 @@ const SELECTION_CONTROL_CLASS =
   'h-8 rounded-control border border-line bg-surface px-2.5 text-sm text-ink transition-colors duration-200 hover:bg-hover focus-ring disabled:cursor-not-allowed disabled:opacity-50';
 
 /**
- * The Board layout of the Tasks page: one column per configured status, optionally in milestone lanes, with drag
- * and drop of one card or a selection. The page filters the tasks; the board only shows and moves them.
+ * One drop target per configured status and lane, optionally arranged in visual status groups.
+ * The page owns global filters; only the board holds the local focus on a group's stage.
  */
 const Board: React.FC<BoardProps> = ({
   tasks,
@@ -59,6 +62,8 @@ const Board: React.FC<BoardProps> = ({
   onTasksUpdated,
   allowQuickCreate = true,
   statuses,
+  boardStatusGroups,
+  showsNoMatches = false,
   isLoading,
   milestoneEntities,
   archivedMilestones,
@@ -83,10 +88,26 @@ const Board: React.FC<BoardProps> = ({
   const [hiddenColumnsRevealed, setHiddenColumnsRevealed] = useState(false);
   const revealHiddenColumnsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [collapsedLanes, setCollapsedLanes] = useState<Record<string, boolean>>({});
+  // Missing = combined column; null = all subcolumns; a status = a single visible subcolumn.
+  const [openGroupsByLane, setOpenGroupsByLane] = useState<Map<string, Map<string, string | null>>>(() => new Map());
   // The subtask levels opened on the cards, kept here so filters and lanes do not reset them.
   const subtaskLevels = useSubtaskLevels();
   const terminalStatus = getTerminalStatus(statuses);
   const resolveStatus = useMemo(() => createStatusResolver(statuses), [statuses]);
+  const columns = useMemo(() => {
+    const groupsByStatus = new Map<string, BoardStatusGroup>();
+    for (const group of boardStatusGroups ?? []) {
+      for (const stage of group.stages) groupsByStatus.set(stage.status, group);
+    }
+    const placedGroups = new Set<BoardStatusGroup>();
+    return statuses.flatMap<{ status: string; group?: BoardStatusGroup }>((status) => {
+      const group = groupsByStatus.get(status);
+      if (!group) return [{ status }];
+      if (placedGroups.has(group)) return [];
+      placedGroups.add(group);
+      return [{ status, group }];
+    });
+  }, [statuses, boardStatusGroups]);
   const laneMilestone = useMemo(
     () => createLaneMilestoneResolver(milestoneEntities, archivedMilestones),
     [milestoneEntities, archivedMilestones]
@@ -148,7 +169,8 @@ const Board: React.FC<BoardProps> = ({
     // The batch lands in the target column in the order it reads on the board, not in the order
     // the cards happened to be clicked. Unresolvable IDs stay in the request so the server can
     // report them per task.
-    const orderedTasks = statuses.flatMap((status) =>
+    const boardOrderedStatuses = columns.flatMap(({ status, group }) => group?.stages.map((stage) => stage.status) ?? [status]);
+    const orderedTasks = boardOrderedStatuses.flatMap((status) =>
       sortTasksForStatus(selectedTasks.filter((task) => resolveStatus(task.status) === status), status, statuses)
     );
     const orderedIds = new Set(orderedTasks.map((task) => task.id));
@@ -256,17 +278,17 @@ const Board: React.FC<BoardProps> = ({
     return Math.round((done / total) * 100);
   };
 
-  // In milestone mode a lane shows only while it has tasks to show.
+  // Keep the focused stage and its reset button available even if a move empties the entire lane.
   const visibleLanes = useMemo(() => {
     if (laneMode !== 'milestone') return lanes;
-    return lanes.filter(l => laneTaskCount(l.key) > 0);
-  }, [laneMode, lanes, visibleTasksByLane]);
+    return lanes.filter(l => laneTaskCount(l.key) > 0 || [...(openGroupsByLane.get(l.key)?.values() ?? [])].some(stage => stage !== null));
+  }, [laneMode, lanes, visibleTasksByLane, openGroupsByLane]);
 
-  const visibleStatuses = useMemo(() => {
-    // Empty columns are still drop targets while dragging.
-    if (!hideEmptyColumns || hiddenColumnsRevealed) return statuses;
-    const groups = Array.from(visibleTasksByLane.values());
-    return statuses.filter((status) => groups.some((group) => group.get(status)?.length));
+  const availableStatuses = useMemo(() => {
+    // Keep the existing board-wide empty-column rule. Empty columns are drop targets while dragging.
+    if (!hideEmptyColumns || hiddenColumnsRevealed) return new Set(statuses);
+    const laneTasks = Array.from(visibleTasksByLane.values());
+    return new Set(statuses.filter((status) => laneTasks.some((lane) => lane.get(status)?.length)));
   }, [hideEmptyColumns, hiddenColumnsRevealed, statuses, visibleTasksByLane]);
 
   const cancelHiddenColumnsReveal = () => {
@@ -315,18 +337,56 @@ const Board: React.FC<BoardProps> = ({
     }));
   };
 
+  const setGroupView = (laneKey: string, groupTitle: string, status?: string | null) => {
+    setOpenGroupsByLane((previous) => {
+      const next = new Map(previous);
+      const laneStages = new Map(previous.get(laneKey));
+      if (status === undefined) laneStages.delete(groupTitle);
+      else laneStages.set(groupTitle, status);
+      if (laneStages.size > 0) next.set(laneKey, laneStages);
+      else next.delete(laneKey);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    setOpenGroupsByLane((previous) => {
+      const groups = new Map((boardStatusGroups ?? []).map((group) => [group.title, group.stages]));
+      let changed = false;
+      const next = new Map<string, Map<string, string | null>>();
+      for (const [lane, open] of previous) {
+        const valid = new Map<string, string | null>();
+        for (const [title, status] of open) {
+          const stages = groups.get(title);
+          if (!stages) { changed = true; continue; }
+          const selected = stages.some(stage => stage.status === status) ? status : null;
+          if (selected !== status) changed = true;
+          valid.set(title, selected);
+        }
+        if (valid.size > 0) next.set(lane, valid);
+      }
+      return changed ? next : previous;
+    });
+  }, [boardStatusGroups]);
+
   // A card hidden by a filter or a collapsed lane is no longer part of what the user sees, so it
   // must not ride along in a batch move. Pruning here keeps the selection equal to the visible cards.
   useEffect(() => {
     if (!canWrite) return;
     const visibleIds = new Set(visibleTasks.map((task) => task.id));
-    if (laneMode === 'milestone') {
-      for (const lane of lanes) {
-        if (!isLaneCollapsed(lane.key)) continue;
-        const statusMap = visibleTasksByLane.get(lane.key);
-        if (!statusMap) continue;
-        for (const laneTasks of statusMap.values()) {
-          for (const task of laneTasks) visibleIds.delete(task.id);
+    for (const [laneKey, statusMap] of visibleTasksByLane) {
+      if (isLaneCollapsed(laneKey)) {
+        for (const laneTasks of statusMap.values()) for (const task of laneTasks) visibleIds.delete(task.id);
+        continue;
+      }
+      const openGroups = openGroupsByLane.get(laneKey);
+      if (!openGroups) continue;
+      for (const { group } of columns) {
+        const selectedStatus = group && openGroups.get(group.title);
+        if (!group || !selectedStatus || !group.stages.some(stage => stage.status === selectedStatus)) continue;
+        for (const stage of group.stages) {
+          if (stage.status === selectedStatus) continue;
+          for (const task of statusMap.get(stage.status) ?? []) visibleIds.delete(task.id);
         }
       }
     }
@@ -336,7 +396,7 @@ const Board: React.FC<BoardProps> = ({
     });
     setSelectionAnchorId((previous) => (previous && visibleIds.has(previous) ? previous : null));
     // biome-ignore lint/correctness/useExhaustiveDependencies: isLaneCollapsed is a plain render-scope helper; its inputs are listed.
-  }, [canWrite, visibleTasks, laneMode, lanes, visibleTasksByLane, collapsedLanes]);
+  }, [canWrite, visibleTasks, visibleTasksByLane, collapsedLanes, shouldShowLaneHeaders, openGroupsByLane, columns]);
 
   const handleQuickCreateTask = async (status: string, title: string, targetMilestone?: string | null) => {
     setUpdateError(null);
@@ -373,31 +433,133 @@ const Board: React.FC<BoardProps> = ({
   } : undefined;
 
   // Stretch the drop targets to the tallest column in this lane, not to the viewport height.
-  const renderColumns = (laneKey: string, targetMilestone?: string | null) => (
-    <div className="grid grow grid-flow-col content-start items-stretch gap-3 overflow-x-auto pb-3 auto-cols-[minmax(13rem,1fr)] sm:auto-cols-[minmax(15rem,1fr)] lg:auto-cols-[minmax(16.5rem,1fr)]">
-      {visibleStatuses.map((status) => (
-        <TaskColumn
-          key={status}
-          title={status}
-          statuses={statuses}
-          tasks={getTasksForLane(laneKey, status)}
-          onOpenTask={onOpenTask}
-          nesting={nesting}
-          subtaskLevels={subtaskLevels}
-          laneId={laneKey}
-          targetMilestone={targetMilestone}
-          priorityOrder={availablePriorities}
-          dateFormat={dateFormat}
-          onCleanup={status === terminalStatus ? onCleanup : undefined}
-          {...columnActions}
-        />
-      ))}
-    </div>
-  );
+  const renderColumns = (laneKey: string, targetMilestone?: string | null) => {
+    const renderStatus = (
+      status: string,
+      stageHeading?: React.ComponentProps<typeof TaskColumn>['stageHeading'],
+      hidden = false,
+    ) => (
+      <TaskColumn
+        key={status}
+        status={status}
+        stageHeading={stageHeading}
+        hidden={hidden}
+        statuses={statuses}
+        tasks={getTasksForLane(laneKey, status)}
+        onOpenTask={onOpenTask}
+        nesting={nesting}
+        subtaskLevels={subtaskLevels}
+        laneId={laneKey}
+        targetMilestone={targetMilestone}
+        priorityOrder={availablePriorities}
+        dateFormat={dateFormat}
+        onCleanup={status === terminalStatus ? onCleanup : undefined}
+        {...columnActions}
+      />
+    );
+
+    return (
+      <div className="grid grow grid-flow-col content-start items-stretch gap-3 overflow-x-auto pb-3 auto-cols-[minmax(13rem,1fr)] sm:auto-cols-[minmax(15rem,1fr)] lg:auto-cols-[minmax(16.5rem,1fr)]">
+        {columns.map(({ status, group }) => {
+          if (!group) return availableStatuses.has(status) ? renderStatus(status, undefined, showsNoMatches) : null;
+
+          const focus = openGroupsByLane.get(laneKey)?.get(group.title);
+          const expanded = focus !== undefined;
+          const selectedStatus = group.stages.some((stage) => stage.status === focus) ? focus : undefined;
+          if (selectedStatus === undefined && !group.stages.some(stage => availableStatuses.has(stage.status))) return null;
+          const stageTasks = group.stages.map(stage => getTasksForLane(laneKey, stage.status));
+          const total = stageTasks.reduce((count, tasks) => count + tasks.length, 0);
+          const stages = group.stages.filter((stage) => selectedStatus === undefined || stage.status === selectedStatus);
+          const groupLabel = { group: group.title };
+          const toggleLabel = t(expanded ? 'board.hideGroupStages' : 'board.showGroupStages', groupLabel);
+          const resetLabel = t('board.clearGroupStageFilter', groupLabel);
+          return (
+            <section
+              key={status}
+              role="group"
+              aria-label={group.title}
+              hidden={showsNoMatches && selectedStatus === undefined}
+              // Keep the group's width when focusing so neighboring columns do not move.
+              style={expanded ? { gridColumnEnd: `span ${group.stages.length}` } : undefined}
+              className="flex min-w-0 flex-col gap-2 rounded-panel border border-line-soft bg-surface-2/70 p-2"
+            >
+              <header className="flex min-h-8 items-center gap-1.5 px-1">
+                <button
+                  type="button"
+                  aria-label={toggleLabel}
+                  title={toggleLabel}
+                  className={COLUMN_ACTION_BUTTON}
+                  aria-expanded={expanded}
+                  onClick={() => setGroupView(laneKey, group.title, expanded ? undefined : null)}
+                >
+                  <ChevronRightIcon className={`size-3.5 transition-transform ${expanded ? 'rotate-90' : ''}`} />
+                </button>
+                <h3 className="min-w-0 text-[13px] font-semibold text-ink wrap-anywhere">{group.title}</h3>
+                <span className="rounded-chip border border-line-soft bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-ink-3">
+                  {total}
+                </span>
+                {expanded && (
+                  <button
+                    type="button"
+                    aria-label={resetLabel}
+                    title={resetLabel}
+                    className={`ml-auto ${COLUMN_ACTION_BUTTON}`}
+                    disabled={selectedStatus === undefined}
+                    onClick={() => setGroupView(laneKey, group.title, null)}
+                  ><CloseIcon className="size-3.5" /></button>
+                )}
+              </header>
+              {expanded ? (
+                <div
+                  className="grid grow items-stretch gap-3"
+                  style={{ gridTemplateColumns: `repeat(${stages.length}, minmax(0, 1fr))` }}
+                >
+                  {stages.map((stage) => {
+                    const selected = selectedStatus === stage.status;
+                    const filterLabel = t('board.showOnlyStage', { stage: stage.title });
+                    return renderStatus(stage.status, {
+                      title: stage.title,
+                      action: (
+                        <button
+                          type="button"
+                          aria-label={filterLabel}
+                          title={selected ? resetLabel : filterLabel}
+                          className={COLUMN_ACTION_BUTTON}
+                          aria-pressed={selected}
+                          onClick={() => setGroupView(laneKey, group.title, selected ? null : stage.status)}
+                        >
+                          <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M2.5 3.5h11l-4 4.5v4l-3 1V8z" />
+                          </svg>
+                        </button>
+                      ),
+                    });
+                  })}
+                </div>
+              ) : (
+                <TaskColumn
+                  statuses={statuses}
+                  tasks={stageTasks.flat()}
+                  nesting={nesting}
+                  subtaskLevels={subtaskLevels}
+                  laneId={laneKey}
+                  priorityOrder={availablePriorities}
+                  dateFormat={dateFormat}
+                  onOpenTask={onOpenTask}
+                  {...columnActions}
+                />
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  };
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape already clears the selection for keyboard users.
     <div
+      hidden={showsNoMatches && ![...openGroupsByLane.values()].some(groups => [...groups.values()].some(stage => stage !== null))}
       className="flex w-full grow flex-col panel-gutter pt-2"
       onClick={(event) => {
         if (selectedTaskIds.length > 0 && event.target === event.currentTarget) clearSelection();

@@ -1,6 +1,8 @@
-import type { BacklogConfig } from "../types/index.ts";
+import { DEFAULT_STATUSES } from "../constants/index.ts";
+import type { BacklogConfig, BoardStatusGroup } from "../types/index.ts";
 import { getDecisionStatusValues } from "../utils/decision-status.ts";
 import { getPriorityOptions } from "../utils/priority-config.ts";
+import { resolveConfiguredStatuses } from "../utils/status-filter.ts";
 import { getTaskTypeValues } from "../utils/task-type-config.ts";
 
 export type ConfigMutabilityTier = "browser-safe" | "cli-only" | "init-only" | "managed";
@@ -11,6 +13,7 @@ export const CONFIG_GET_KEYS = [
 	"defaultAssignee",
 	"defaultStatus",
 	"statuses",
+	"board_status_groups",
 	"decisionStatuses",
 	"labels",
 	"priorities",
@@ -36,6 +39,7 @@ export const CONFIG_SET_KEYS = [
 	"projectName",
 	"defaultAssignee",
 	"defaultStatus",
+	"board_status_groups",
 	"dateFormat",
 	"maxColumnWidth",
 	"autoOpenBrowser",
@@ -91,6 +95,7 @@ export const CONFIG_SCHEMA: Record<string, ConfigKeyDescriptor> = {
 	definitionOfDone: { tier: "browser-safe", cliReadable: true, cliMutable: false, browserMutable: true },
 	defaultEditor: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	defaultAssignee: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
+	board_status_groups: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	filesystemOnly: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	bypassGitHooks: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	checkActiveBranches: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
@@ -116,6 +121,62 @@ export function isValidSingleLineText(value: unknown): value is string {
 
 export function isValidProjectName(value: unknown): value is string {
 	return isValidSingleLineText(value) && value.trim().length > 0;
+}
+
+// YAML config is read as maps, whereas CLI JSON and the domain model use plain objects.
+function configMapping(value: unknown): Map<unknown, unknown> | undefined {
+	if (value instanceof Map) return value;
+	if (value && typeof value === "object" && !Array.isArray(value)) return new Map(Object.entries(value));
+	return undefined;
+}
+
+function readUniqueBoardTitle(value: unknown, seen: Set<string>, path: string): string {
+	if (!isValidSingleLineText(value) || !value.trim()) {
+		throw new Error(`${path}.title must be a non-empty single line`);
+	}
+	const title = value.trim();
+	const key = title.toLowerCase();
+	if (seen.has(key)) throw new Error(`${path}.title repeats ${JSON.stringify(title)}`);
+	seen.add(key);
+	return title;
+}
+
+/** Validate the entire setting before applying it, keeping only real canonical status names. */
+export function parseBoardStatusGroups(value: unknown, statuses: readonly string[]): BoardStatusGroup[] {
+	if (!Array.isArray(value)) throw new Error("board_status_groups must be a list of groups");
+	const allowedStatuses = statuses.length > 0 ? statuses : DEFAULT_STATUSES;
+	const groupTitles = new Set<string>();
+	const usedStatuses = new Set<string>();
+	return value.map((entry, groupIndex) => {
+		const path = `board_status_groups[${groupIndex}]`;
+		const group = configMapping(entry);
+		if (group?.size !== 2 || !group.has("title") || !group.has("stages")) {
+			throw new Error(`${path} must contain only title and stages`);
+		}
+		const title = readUniqueBoardTitle(group.get("title"), groupTitles, path);
+		const rawStages = group.get("stages");
+		if (!Array.isArray(rawStages) || rawStages.length < 2)
+			throw new Error(`${path}.stages must list at least two stages`);
+		const stageTitles = new Set<string>();
+		const stages = rawStages.map((entry, stageIndex) => {
+			const stagePath = `${path}.stages[${stageIndex}]`;
+			const stage = configMapping(entry);
+			if (stage?.size !== 2 || !stage.has("title") || !stage.has("status")) {
+				throw new Error(`${stagePath} must contain only status and title`);
+			}
+			const input = stage.get("status");
+			if (typeof input !== "string") throw new Error(`${stagePath}.status must be a status name`);
+			const {
+				values: [status],
+			} = resolveConfiguredStatuses([input], allowedStatuses);
+			if (!status)
+				throw new Error(`${stagePath}.status does not refer to a configured status: ${JSON.stringify(input)}`);
+			if (usedStatuses.has(status)) throw new Error(`${stagePath}.status repeats ${JSON.stringify(status)}`);
+			usedStatuses.add(status);
+			return { status, title: readUniqueBoardTitle(stage.get("title"), stageTitles, stagePath) };
+		});
+		return { title, stages };
+	});
 }
 
 export function isValidPortNumber(value: unknown): value is number {
@@ -169,6 +230,8 @@ export function formatConfigGetValue(
 			return { ok: true, output: config.defaultStatus || "" };
 		case "statuses":
 			return { ok: true, output: config.statuses.join(", ") };
+		case "board_status_groups":
+			return { ok: true, output: JSON.stringify(config.boardStatusGroups ?? []) };
 		case "decisionStatuses":
 			return { ok: true, output: getDecisionStatusValues(config).join(", ") };
 		case "labels":
@@ -232,6 +295,7 @@ export function formatConfigListLines(config: BacklogConfig, options: { mileston
 		`  defaultAssignee: [${(config.defaultAssignee ?? []).join(", ")}]`,
 		`  defaultStatus: ${config.defaultStatus || "(not set)"}`,
 		`  statuses: [${config.statuses.join(", ")}]`,
+		`  board_status_groups: ${JSON.stringify(config.boardStatusGroups ?? [])}`,
 		`  decisionStatuses: [${getDecisionStatusValues(config).join(", ")}]`,
 		`  labels: [${config.labels.join(", ")}]`,
 		`  priorities: [${priorities}]`,
@@ -345,6 +409,19 @@ export function applyCliConfigSet(current: BacklogConfig, key: string, value: st
 			return { ok: true, next: { ...current, defaultAssignee: parseDelimitedAssignees(value) } };
 		case "defaultStatus":
 			return { ok: true, next: { ...current, defaultStatus: value } };
+		case "board_status_groups": {
+			try {
+				const boardStatusGroups = parseBoardStatusGroups(JSON.parse(value), current.statuses);
+				return { ok: true, next: { ...current, boardStatusGroups } };
+			} catch (error) {
+				return {
+					ok: false,
+					errorLines: [
+						error instanceof SyntaxError ? "board_status_groups must be a JSON array" : (error as Error).message,
+					],
+				};
+			}
+		}
 		case "dateFormat":
 			return { ok: true, next: { ...current, dateFormat: value } };
 		case "maxColumnWidth": {
