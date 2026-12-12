@@ -5,6 +5,7 @@ import type { Task } from "../../types";
 import { isInitialStatus, isTerminalStatus } from "../../utils/terminal-status";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useLiveProject } from "../contexts/WorkspaceContext";
 import type { BrowserStatistics } from "../lib/api.ts";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { taskLinkLabel } from "../lib/task-links.ts";
@@ -20,6 +21,7 @@ import {
 import OpenQuestionsMark from "./OpenQuestionsMark";
 import { PageHeader } from "./PageHeader";
 import PriorityBars from "./PriorityBars";
+import { STAGE_DURATIONS_TAB, StageDurationDashboard } from "./StageDurationDashboard";
 import {
 	BottlenecksTabView,
 	buildPriorityMatrixRows,
@@ -50,9 +52,10 @@ export interface StatisticsProps {
 	scopeId?: string;
 	headerTitle?: string;
 	headerCount?: string | number;
+	refreshVersion?: number;
 }
 
-type StatsTabId = "portfolio" | "pulse" | "bottlenecks" | "delivery" | "workload";
+type StatsTabId = "portfolio" | "pulse" | "bottlenecks" | "delivery" | "workload" | typeof STAGE_DURATIONS_TAB.id;
 type WindowOption = 14 | 30 | 90 | "all";
 
 const WINDOW_OPTIONS: readonly WindowOption[] = [14, 30, 90, "all"];
@@ -65,7 +68,8 @@ function parseUrlWindow(raw: string | null): WindowOption {
 	return "all";
 }
 
-function parseUrlTab(raw: string | null, workspaceMode: boolean): StatsTabId {
+function parseUrlTab(raw: string | null, workspaceMode: boolean, supportsStageDurations: boolean): StatsTabId {
+	if (raw === STAGE_DURATIONS_TAB.id && supportsStageDurations) return raw;
 	if (raw && (VALID_TABS as readonly string[]).includes(raw)) {
 		return raw as StatsTabId;
 	}
@@ -141,6 +145,7 @@ function StatisticsHeaderControls({
 	windowLabel,
 	onSelectTab,
 	onSelectWindow,
+	showWindow,
 }: {
 	tabs: ReadonlyArray<{ id: StatsTabId; label: string; badge?: number }>;
 	effectiveTab: StatsTabId;
@@ -148,6 +153,7 @@ function StatisticsHeaderControls({
 	windowLabel: (opt: WindowOption) => string;
 	onSelectTab: (tab: StatsTabId) => void;
 	onSelectWindow: (opt: WindowOption) => void;
+	showWindow: boolean;
 }) {
 	return (
 		<div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -176,20 +182,22 @@ function StatisticsHeaderControls({
 				})}
 			</div>
 
-			<div className="inline-flex items-center rounded-control border border-line bg-surface p-0.5">
-				{WINDOW_OPTIONS.map((opt) => (
-					<button
-						key={opt}
-						type="button"
-						onClick={() => onSelectWindow(opt)}
-						className={`cursor-pointer rounded-[5px] px-2 py-0.5 font-mono text-xs transition-colors focus-ring ${
-							windowDays === opt ? "bg-ink font-medium text-on-ink" : "text-ink-2 hover:text-ink"
-						}`}
-					>
-						{windowLabel(opt)}
-					</button>
-				))}
-			</div>
+			{showWindow && (
+				<div className="inline-flex items-center rounded-control border border-line bg-surface p-0.5">
+					{WINDOW_OPTIONS.map((opt) => (
+						<button
+							key={opt}
+							type="button"
+							onClick={() => onSelectWindow(opt)}
+							className={`cursor-pointer rounded-[5px] px-2 py-0.5 font-mono text-xs transition-colors focus-ring ${
+								windowDays === opt ? "bg-ink font-medium text-on-ink" : "text-ink-2 hover:text-ink"
+							}`}
+						>
+							{windowLabel(opt)}
+						</button>
+					))}
+				</div>
+			)}
 		</div>
 	);
 }
@@ -203,8 +211,11 @@ export default function Statistics({
 	scopeId,
 	headerTitle,
 	headerCount,
+	refreshVersion,
 }: StatisticsProps) {
 	const { apiClient } = useBrowserAccess();
+	const liveProject = useLiveProject();
+	const supportsStageDurations = liveProject && !workspaceMode;
 	const { t } = useI18n();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const [rawStatistics, setRawStatistics] = useState<BrowserStatistics | null>(null);
@@ -216,7 +227,8 @@ export default function Statistics({
 	);
 
 	const windowDays = parseUrlWindow(searchParams.get("days"));
-	const activeTab = parseUrlTab(searchParams.get("tab"), workspaceMode);
+	const activeTab = parseUrlTab(searchParams.get("tab"), workspaceMode, supportsStageDurations);
+	const showStageDurations = activeTab === STAGE_DURATIONS_TAB.id;
 	const crossFilter = useMemo(() => parseUrlCrossFilter(searchParams), [searchParams]);
 
 	const setWindowDays = (nextWindow: WindowOption) => {
@@ -256,6 +268,7 @@ export default function Statistics({
 	};
 
 	useEffect(() => {
+		if (showStageDurations) return;
 		let isMounted = true;
 		setIsRefreshing(true);
 		const requestedDays = windowDays === "all" ? null : windowDays;
@@ -283,7 +296,7 @@ export default function Statistics({
 		return () => {
 			isMounted = false;
 		};
-	}, [apiClient, workspaceMode, scopeId, windowDays, request]);
+	}, [apiClient, workspaceMode, scopeId, windowDays, request, showStageDurations]);
 
 	const snapshot = useMemo(
 		() => (rawStatistics ? normalizeStatisticsSnapshot(rawStatistics, statuses, priorities) : null),
@@ -311,6 +324,7 @@ export default function Statistics({
 		},
 		{ id: "delivery", label: t("stats.tabDelivery") },
 		{ id: "workload", label: t("stats.tabWorkload") },
+		...(supportsStageDurations ? [{ id: STAGE_DURATIONS_TAB.id, label: t("stats.tabStageDurations") }] : []),
 	];
 
 	const windowLabel = (opt: WindowOption): string => (opt === "all" ? t("stats.windowAll") : `${opt}d`);
@@ -363,7 +377,9 @@ export default function Statistics({
 				title={headerTitle ?? localizedAppPage(APP_PAGES.statistics, t).label}
 				count={headerCount}
 				progress={
-					snapshot ? { done: snapshot.summary.completedTasks, total: snapshot.summary.totalTasks } : undefined
+					!showStageDurations && snapshot
+						? { done: snapshot.summary.completedTasks, total: snapshot.summary.totalTasks }
+						: undefined
 				}
 			>
 				<StatisticsHeaderControls
@@ -373,10 +389,11 @@ export default function Statistics({
 					windowLabel={windowLabel}
 					onSelectTab={setActiveTab}
 					onSelectWindow={setWindowDays}
+					showWindow={!showStageDurations}
 				/>
 			</PageHeader>
 
-			{failed && snapshot && (
+			{!showStageDurations && failed && snapshot && (
 				<div
 					role="alert"
 					className="flex flex-wrap items-center justify-between gap-3 border-b border-blocked/30 bg-blocked-bg/50 panel-gutter py-2.5 text-xs text-ink"
@@ -392,7 +409,7 @@ export default function Statistics({
 				</div>
 			)}
 
-			{crossFilter && (
+			{!showStageDurations && crossFilter && (
 				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-surface-2/60 panel-gutter py-2 text-xs">
 					<span className="font-mono text-ink-2">{`Filter: ${crossFilter.kind}=${crossFilter.value}`}</span>
 					<div className="flex items-center gap-2">
@@ -415,7 +432,9 @@ export default function Statistics({
 				</div>
 			)}
 
-			{failed && !snapshot ? (
+			{showStageDurations ? (
+				<StageDurationDashboard refreshVersion={refreshVersion} />
+			) : failed && !snapshot ? (
 				<div role="alert" className="panel-gutter py-10 text-center text-sm text-ink-2">
 					<p>{t("stats.failedToLoad")}</p>
 					<button

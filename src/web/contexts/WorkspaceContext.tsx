@@ -26,6 +26,12 @@ export function useProjectReleases() {
 	return canWrite && !workspace && !projectId && !workspaceRecords;
 }
 
+export function useLiveProject() {
+	const workspace = useWorkspace();
+	const { canWrite, projectId, workspaceRecords } = useBrowserAccess();
+	return canWrite && !workspaceRecords && (!workspace || Boolean(projectId));
+}
+
 /** The Overview router serves every checkout, so links in its task editor include the owning project explicitly.
  * A project page's router already supplies that prefix through its basename. */
 export function useOverviewTaskProject() {

@@ -739,7 +739,7 @@ export function AppContent({
       <Route path="tasks" element={tasksPage('list')} />
       <Route path="tasks/*" element={invalidTaskLink} />
       <Route path="architecture" element={<ArchitecturePage projectId={projectId} />} />
-      <Route path="statistics" element={<Statistics statuses={statuses} priorities={config?.priorities} isLoading={isLoading} dateFormat={config?.dateFormat} />} />
+      <Route path="statistics" element={<Statistics statuses={statuses} priorities={config?.priorities} isLoading={isLoading} dateFormat={config?.dateFormat} refreshVersion={dataVersion} />} />
     </>
   );
 

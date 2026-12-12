@@ -1,4 +1,43 @@
+const stageDurations = {
+	"stats.tabStageDurations": "Stage durations & deadlines",
+	"stageDurations.loading": "Loading stage durations…",
+	"stageDurations.loadFailed": "Could not load stage durations.",
+	"stageDurations.averages": "Average durations",
+	"stageDurations.allHistory": "All observed history · calendar time",
+	"stageDurations.analyst": "Analyst",
+	"stageDurations.developer": "Developer",
+	"stageDurations.tester": "Tester",
+	"stageDurations.taskMetrics": "Task metrics",
+	"stageDurations.task": "Task",
+	"stageDurations.searchTask": "Search by ID or title",
+	"stageDurations.noMatchingTasks": "No matching tasks",
+	"stageDurations.clearTask": "Clear",
+	"stageDurations.description":
+		"See how much calendar time tasks spend in each stage and how long they take to start and finish. This includes waiting time, not just time spent working.",
+	"stageDurations.guide": "How to read this dashboard",
+	"stageDurations.guideFilter":
+		"Role filters affect only the averages. For each task, time from every completed pass through a stage is added together. Time in the current stage is shown separately and excluded from averages.",
+	"stageDurations.guideTask":
+		"Find a task by ID or part of its title to compare it with the averages. Start is the first confirmed entry into DEV; finish is the most recent entry into Done while the task remains done.",
+	"stageDurations.guideHistory":
+		"No data means a duration could not be measured. A measured zero counts toward the average. Incomplete history means some transitions were recorded, but the stage at task creation is not confirmed. The dashboard counts included tasks with incomplete history separately.",
+	"stageDurations.title": "Stage durations",
+	"stageDurations.noData": "No data",
+	"stageDurations.underMinute": "< 1 min",
+	"stageDurations.minutes": "{minutes} min",
+	"stageDurations.hours": "{hours} h",
+	"stageDurations.hoursAndMinutes": "{hours} h {minutes} min",
+	"stageDurations.sample": "Tasks: {count}",
+	"stageDurations.sampleIncomplete": "Tasks: {count} · with incomplete history: {incomplete}",
+	"stageDurations.incompleteHistory": "Incomplete history",
+	"stageDurations.completedStages": "Completed stages",
+	"stageDurations.currentStage": "Current stage: {status}",
+	"stageDurations.ideaToStart": "Idea → start",
+	"stageDurations.ideaToFinish": "Idea → finish",
+};
+
 export const en = {
+	...stageDurations,
 	"language.label": "Language",
 	"language.auto": "Auto (Browser)",
 	"language.switchLabel": "Interface language",
@@ -802,4 +841,7 @@ export const en = {
 } as const;
 
 export type TranslationKey = keyof typeof en;
-export type TranslationDictionary = Record<TranslationKey, string>;
+type StageDurationKey = keyof typeof stageDurations;
+// Fork-only strings fall back to English in the upstream locales.
+export type TranslationDictionary = Record<Exclude<TranslationKey, StageDurationKey>, string> &
+	Partial<Record<StageDurationKey, string>>;

@@ -6,10 +6,12 @@ import type {
 	ParsedMarkdown,
 	Task,
 	TaskRoles,
+	TaskStageEntry,
 } from "../types/index.ts";
 import { parseSourceQuestion } from "../utils/decision-source-question.ts";
 import { normalizeDueDate } from "../utils/due-date.ts";
 import { normalizePriorityValue } from "../utils/priority-config.ts";
+import { validateStageHistory } from "../utils/stage-durations.ts";
 import { getTaskRevision } from "../utils/task-revision.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import { markdownHeader, readMarkdownFile } from "./document-file.ts";
@@ -67,9 +69,24 @@ function isStructuredDependency(value: unknown): boolean {
 	return Array.isArray(value) || Object.prototype.toString.call(value) === "[object Object]";
 }
 
+function parseStatusHistory(value: unknown, status: string): TaskStageEntry[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const history = value.map((entry: unknown) => {
+		if (typeof entry !== "object" || !entry || !("status" in entry) || !("entered_at" in entry)) return undefined;
+		return {
+			status: entry.status,
+			enteredAt: entry.entered_at,
+			...("initial" in entry && { initial: entry.initial }),
+		};
+	});
+	return validateStageHistory(history, status);
+}
+
 export function parseTask(content: string): Task {
 	const { frontmatter, content: rawContent } = parseMarkdown(content, ["created_date", "updated_date"]);
 	const id = String(frontmatter.id || "");
+	const status = String(frontmatter.status || "");
+	const statusHistory = parseStatusHistory(frontmatter.status_history, status);
 	const dependencies = frontmatter.dependencies;
 	if (Array.isArray(dependencies)) {
 		const invalidIndex = dependencies.findIndex(isStructuredDependency);
@@ -99,7 +116,8 @@ export function parseTask(content: string): Task {
 		title: String(frontmatter.title || ""),
 		...(typeof frontmatter.jira_key === "string" && { jiraKey: frontmatter.jira_key }),
 		...(typeof frontmatter.jira_title === "string" && { jiraTitle: frontmatter.jira_title }),
-		status: String(frontmatter.status || ""),
+		status,
+		...(statusHistory && { statusHistory }),
 		assignee: Array.isArray(frontmatter.assignee)
 			? frontmatter.assignee.map(String)
 			: frontmatter.assignee

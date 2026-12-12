@@ -83,12 +83,15 @@ describe("core UUID task creation", () => {
 		});
 		const numeric = await core.createTaskFromInput(input);
 		expect(numeric.task.id).toBe("TASK-2");
-		expect({ ...queued, id: undefined, createdDate: undefined, revision: undefined }).toEqual({
-			...parseTask(await Bun.file(numeric.filePath ?? "").text()),
-			id: undefined,
-			createdDate: undefined,
-			revision: undefined,
-		});
+		expect({ ...queued, id: undefined, createdDate: undefined, statusHistory: undefined, revision: undefined }).toEqual(
+			{
+				...parseTask(await Bun.file(numeric.filePath ?? "").text()),
+				id: undefined,
+				createdDate: undefined,
+				statusHistory: undefined,
+				revision: undefined,
+			},
+		);
 	});
 
 	it("writes distinct concurrent cards without using the numeric allocator, Git, or task files", async () => {

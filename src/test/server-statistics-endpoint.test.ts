@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { join } from "node:path";
+import { mkdir, rename } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { $ } from "bun";
 import type { Core } from "../core/backlog.ts";
 import type { ContentStore } from "../core/content-store.ts";
 import { FileSystem } from "../file-system/operations.ts";
 import { BacklogServer } from "../server/index.ts";
 import type { Task } from "../types/index.ts";
+import { calculateStageDurations, type StageDurationSnapshot } from "../utils/stage-durations.ts";
 import { getTestCliPath } from "./test-cli.ts";
 import { archiveTaskFile, createUniqueTestDir, safeCleanup, standaloneProjectOf } from "./test-utils.ts";
 
@@ -128,6 +130,129 @@ describe("BacklogServer statistics endpoint", () => {
 			auxiliaryWorktreeDir = null;
 		}
 		await safeCleanup(testDir);
+	});
+
+	it("reads task durations and assignments from the local board and completed archive", async () => {
+		const at = (hours: number) => `2026-08-01T${String(hours).padStart(2, "0")}:00:00.000Z`;
+		const hour = 3_600_000;
+		const done = createTask({
+			id: "TASK-3",
+			status: "Done",
+			createdDate: at(9),
+			assignee: ["@demo"],
+			taskAnalyst: "@other",
+			statusHistory: [
+				{ status: "To Do", enteredAt: at(9), initial: true },
+				{ status: "Analysis", enteredAt: at(10) },
+				{ status: "DEV", enteredAt: at(12) },
+				{ status: "analysis", enteredAt: at(13) },
+				{ status: "DEV", enteredAt: at(14) },
+				{ status: "Done", enteredAt: at(16) },
+			],
+		});
+		const donePath = await filesystem.saveTask(done);
+		await mkdir(filesystem.completedTasksDir, { recursive: true });
+		await rename(donePath, join(filesystem.completedTasksDir, basename(donePath)));
+		await filesystem.saveTask(
+			createTask({
+				id: "TASK-4",
+				status: "DEV",
+				createdDate: at(10),
+				taskDeveloper: "@demo",
+				statusHistory: [
+					{ status: "To Do", enteredAt: at(10) },
+					{ status: "DEV", enteredAt: at(10) },
+				],
+			}),
+		);
+		await Bun.write(join(filesystem.tasksDir, "task-5 - First claim.md"), "---\nid: TASK-5\nstatus: To Do\n---\n");
+		await Bun.write(join(filesystem.tasksDir, "task-5 - Second claim.md"), "---\nid: TASK-5\nstatus: To Do\n---\n");
+
+		const before = Date.now();
+		const response = await fetch(`http://127.0.0.1:${serverPort}/api/stage-durations`);
+		expect(response.status).toBe(200);
+		const { statuses, tasks } = (await response.json()) as StageDurationSnapshot;
+		expect(statuses).toEqual(["To Do", "In Progress", "Done", "Analysis", "DEV"]);
+		expect(tasks.map((task) => task.id)).toEqual(["TASK-1", "TASK-3", "TASK-4"]);
+		expect(tasks[0]?.metrics).toEqual({
+			closed: [],
+			current: null,
+			ideaToStart: null,
+			ideaToFinish: null,
+			incompleteHistory: false,
+		});
+		expect(tasks[1]).toMatchObject({
+			assignee: ["@demo"],
+			taskAnalyst: "@other",
+			metrics: {
+				closed: [
+					{ status: "To Do", milliseconds: hour },
+					{ status: "Analysis", milliseconds: 3 * hour },
+					{ status: "DEV", milliseconds: 3 * hour },
+				],
+				current: null,
+				ideaToStart: 3 * hour,
+				ideaToFinish: 7 * hour,
+				incompleteHistory: false,
+			},
+		});
+		const active = tasks[2];
+		expect(active).toMatchObject({
+			taskDeveloper: "@demo",
+			metrics: {
+				closed: [{ status: "To Do", milliseconds: 0 }],
+				current: { status: "DEV" },
+				ideaToStart: null,
+				ideaToFinish: null,
+				incompleteHistory: true,
+			},
+		});
+		const activeTask = await filesystem.loadTask("TASK-4");
+		const current = active?.metrics.current;
+		if (!activeTask || !current) throw new Error("Expected a current visit in DEV");
+		const asOf = Date.parse(at(10)) + current.milliseconds;
+		expect(asOf).toBeGreaterThanOrEqual(before);
+		expect(asOf).toBeLessThanOrEqual(Date.now());
+		expect(active.metrics).toEqual(calculateStageDurations(activeTask, asOf));
+
+		const reopened = [...(done.statusHistory ?? []), { status: "DEV", enteredAt: at(17) }];
+		const afterReopen = calculateStageDurations(
+			{ ...done, status: "DEV", statusHistory: reopened },
+			Date.parse(at(18)),
+		);
+		expect(afterReopen.closed.at(-1)).toEqual({ status: "Done", milliseconds: hour });
+		expect(afterReopen.current).toEqual({ status: "DEV", milliseconds: hour });
+		expect(afterReopen.ideaToStart).toBe(3 * hour);
+		expect(afterReopen.ideaToFinish).toBeNull();
+		expect(
+			calculateStageDurations({ ...done, statusHistory: [...reopened, { status: "Done", enteredAt: at(18) }] })
+				.ideaToFinish,
+		).toBe(9 * hour);
+		expect(calculateStageDurations({ ...done, createdDate: "2026-08-01" }).ideaToFinish).toBeNull();
+	});
+
+	it("returns a read error instead of empty durations when the task directory cannot be scanned", async () => {
+		await rename(filesystem.tasksDir, `${filesystem.tasksDir}-saved`);
+		await Bun.write(filesystem.tasksDir, "Not a directory");
+		const response = await fetch(`http://127.0.0.1:${serverPort}/api/stage-durations`);
+		expect(response.status).toBe(500);
+		expect(await response.json()).toHaveProperty("error");
+	});
+
+	it("scopes durations to the mounted project, not the workspace aggregate", async () => {
+		const workspace = join(testDir, "workspace");
+		await mkdir(workspace);
+		const file = join(workspace, "backlog.config.yml");
+		await Bun.write(file, "project_name: Test workspace\nprojects:\n  - ..\n");
+		await server?.stop();
+		server = new BacklogServer({ root: workspace, file, projects: [{ id: "sample", path: testDir }] });
+		await server.start(0, false);
+		const base = `http://127.0.0.1:${server.getPort()}`;
+		const project = await fetch(`${base}/projects/sample/api/stage-durations`);
+		expect(project.status).toBe(200);
+		expect(((await project.json()) as StageDurationSnapshot).tasks.map((task) => task.id)).toEqual(["TASK-1"]);
+		const aggregate = await fetch(`${base}/api/stage-durations`);
+		expect(aggregate.ok).toBe(false);
 	});
 
 	it("reuses branch state while reconciling cached working-copy tasks across statistics requests", async () => {

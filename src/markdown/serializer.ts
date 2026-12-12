@@ -53,8 +53,11 @@ function commentItemsEqual(left: Task["comments"], right: Task["comments"]): boo
 	});
 }
 
-export function serializeTask(task: Task, originalContent = ""): string {
+export function serializeTask(task: Task, originalContent = "", { clearStatusHistory = false } = {}): string {
 	normalizeAssignee(task);
+	const statusHistory = clearStatusHistory
+		? undefined
+		: task.statusHistory?.map(({ status, enteredAt, initial }) => ({ status, entered_at: enteredAt, initial }));
 	// Omitted optional fields are still owned: clearing one must not recover its original entry.
 	const frontmatter = {
 		id: task.id,
@@ -63,6 +66,8 @@ export function serializeTask(task: Task, originalContent = ""): string {
 		...(task.jiraKey !== undefined && { jira_key: task.jiraKey ?? undefined }),
 		...(task.jiraTitle !== undefined && { jira_title: task.jiraTitle ?? undefined }),
 		status: task.status,
+		// Without a replacement or explicit clear, preserve the original YAML, even if it is invalid.
+		...(clearStatusHistory || statusHistory ? { status_history: statusHistory } : {}),
 		assignee: task.assignee,
 		...Object.fromEntries(
 			TASK_ROLE_FIELDS.map(({ field, key }) => [key, task[field]?.trim() ? task[field] : undefined]),

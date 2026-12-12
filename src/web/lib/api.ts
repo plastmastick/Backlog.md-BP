@@ -53,6 +53,7 @@ import type { Release, ReleaseComponent, ReleaseDetail } from "../../types/relea
 import { findDecisionById } from "../../utils/decision-id.ts";
 import { findDocumentBySelector } from "../../utils/document-id.ts";
 import { isAmbiguousIdError } from "../../utils/entity-id.ts";
+import type { StageDurationSnapshot } from "../../utils/stage-durations.ts";
 import { resolveTaskById } from "../../utils/task-id.ts";
 import { type BrowserSnapshot, browserSnapshot } from "./browser-snapshot.ts";
 import { projectPageBase } from "./workspace.ts";
@@ -1156,6 +1157,14 @@ export class ApiClient {
 			const data = await response.json().catch(() => ({}));
 			throw new Error(data.error || "Failed to delete milestone");
 		}
+		return response.json();
+	}
+
+	async fetchStageDurations(): Promise<StageDurationSnapshot> {
+		if (this.snapshot) {
+			throw new ApiError("Stage durations are only available in a live project.", 405);
+		}
+		const response = await this.fetchWithoutRetry(`${API_BASE}/stage-durations`);
 		return response.json();
 	}
 
