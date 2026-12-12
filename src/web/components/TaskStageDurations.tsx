@@ -55,7 +55,7 @@ export function TaskStageMetrics({ metrics }: { metrics: StageDurations }) {
 				</p>
 			)}
 			<div>
-				<p className="font-medium text-ink">{t("stageDurations.closedVisits")}</p>
+				<p className="font-medium text-ink">{t("stageDurations.completedStages")}</p>
 				{metrics.closed.length > 0 ? (
 					<dl>
 						{metrics.closed.map(({ status, milliseconds }) => (
@@ -69,7 +69,7 @@ export function TaskStageMetrics({ metrics }: { metrics: StageDurations }) {
 			<dl>
 				{metrics.current && (
 					<StageDurationRow
-						label={t("stageDurations.currentVisit", { status: metrics.current.status })}
+						label={t("stageDurations.currentStage", { status: metrics.current.status })}
 						milliseconds={metrics.current.milliseconds}
 					/>
 				)}

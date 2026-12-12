@@ -49,6 +49,7 @@ const finished = taskFixture("DEMO-1", {
 	],
 });
 const second = taskFixture("DEMO-2", {
+	title: "Short completed flow",
 	status: "Done",
 	taskDeveloper: "@sample",
 	taskTester: "@SAMPLE",
@@ -56,6 +57,7 @@ const second = taskFixture("DEMO-2", {
 	statusHistory: [stage("Queue", 9, true), stage("DEV", 12), stage("Done", 13)],
 });
 const active = taskFixture("DEMO-3", {
+	title: "Partial history sample",
 	status: "Old stage",
 	statusHistory: [stage("Queue", 9), stage("Old stage", 9)],
 });
@@ -140,6 +142,35 @@ async function choose(label: string, value: string) {
 	expect(select.value).toBe(value);
 }
 
+function taskSearch() {
+	const input = document.querySelector<HTMLInputElement>('input[role="combobox"]#stage-duration-task');
+	if (!input) throw new Error("Missing task search input");
+	return input;
+}
+
+async function searchTask(text: string) {
+	const input = taskSearch();
+	await act(async () => {
+		input.focus();
+		Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, text);
+		input.dispatchEvent(new window.Event("input", { bubbles: true }));
+	});
+	return input;
+}
+
+function matchingTasks() {
+	return [...document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')];
+}
+
+async function chooseTask(query: string, task: Task) {
+	await searchTask(query);
+	const label = `${task.id} · ${task.title}`;
+	const option = matchingTasks().find((item) => item.textContent === label);
+	if (!option) throw new Error(`Missing task option: ${label}`);
+	await act(async () => option.click());
+	expect(taskSearch().value).toBe(label);
+}
+
 it("uses English by default on the Statistics tab and the task page", async () => {
 	const fetchDurations = spyOn(apiClient, "fetchStageDurations").mockResolvedValue(snapshot);
 	const participants = spyOn(apiClient, "fetchParticipants").mockResolvedValue([]);
@@ -157,7 +188,11 @@ it("uses English by default on the Statistics tab and the task page", async () =
 		const averages = region("Average durations");
 		expect(measurement(averages, "Queue")?.firstElementChild?.textContent).toBe("1 h 20 min");
 		expect(measurement(averages, "Queue")?.lastElementChild?.textContent).toBe("Tasks: 3 · with incomplete history: 1");
-		await choose("Task", active.id);
+		const guide = [...document.querySelectorAll("summary")].find((item) => item.textContent === "How to read this dashboard");
+		await act(async () => guide?.click());
+		expect(guide?.closest("details")?.open).toBe(true);
+		expect(guide?.closest("details")?.textContent).toContain("A measured zero counts toward the average");
+		await chooseTask(active.id, active);
 		expect(region("Task metrics").querySelector("a")?.textContent).toBe(`Open ${active.id}`);
 		const summary = [...document.querySelectorAll("summary")].find((item) => item.textContent === "Stage durations");
 		expect(summary?.closest("details")?.textContent).toContain("Incomplete history");
@@ -200,12 +235,11 @@ it("keeps all-history averages, four independent role filters, and task selectio
 		await choose("Исполнитель", "@sample");
 		await choose("Разработчик", "@sample");
 		verifyAverage("Идея → окончание", "Нет данных", 0);
-		await choose("Задача", finished.id);
+		await chooseTask(finished.id, finished);
 		verifyAverage("Идея → окончание", "Нет данных", 0);
 		const selected = region("Показатели задачи");
 		expect(measurement(selected, "Идея → окончание")?.textContent).toBe("7 ч");
-		expect(selected.textContent).not.toContain("Текущий визит");
-		expect(selectByLabel("Задача").selectedOptions[0]?.textContent).toBe(`${finished.id} · ${finished.title}`);
+		expect(selected.textContent).not.toContain("Текущий этап");
 		expect(selected.querySelector("a")?.getAttribute("href")).toContain(finished.id);
 		expect(fetchDurations).toHaveBeenCalledTimes(1);
 	} finally {
@@ -225,7 +259,7 @@ it("renders the same fixed-clock metrics in the task page and Statistics picker,
 				<TaskDetails task={active} onClose={() => {}} />
 			</>,
 		);
-		await choose("Задача", active.id);
+		await chooseTask(active.id, active);
 		const selected = region("Показатели задачи");
 		const summary = [...document.querySelectorAll("summary")].find(
 			(element) => element.textContent === "Длительность этапов",
@@ -236,7 +270,7 @@ it("renders the same fixed-clock metrics in the task page and Statistics picker,
 		if (!taskPanel) throw new Error("Missing metrics in task page");
 		for (const [label, expected] of [
 			["Queue", "0 мин"],
-			["Текущий визит: Old stage", "< 1 мин"],
+			["Текущий этап: Old stage", "< 1 мин"],
 			["Идея → старт", "Нет данных"],
 			["Идея → окончание", "Нет данных"],
 		] as const) {
@@ -245,13 +279,40 @@ it("renders the same fixed-clock metrics in the task page and Statistics picker,
 		}
 		expect(selected.textContent).toContain("Неполная история");
 		expect(taskPanel.textContent).toContain("Неполная история");
-		await choose("Задача", legacy.id);
+		await chooseTask(legacy.id, legacy);
 		expect(selected.textContent).toContain("Нет данных");
 		expect(selected.textContent).not.toContain("Неполная история");
 	} finally {
 		clock.mockRestore();
 		fetchDurations.mockRestore();
 		participants.mockRestore();
+	}
+});
+
+it("filters the task picker by ID and title, supports keyboard selection, and leaves averages unchanged", async () => {
+	const fetchDurations = spyOn(apiClient, "fetchStageDurations").mockResolvedValue(snapshot);
+	try {
+		await render(<Statistics statuses={statuses} />);
+		await chooseTask("demo-1", finished);
+		await searchTask("missing-task");
+		expect(matchingTasks()).toHaveLength(0);
+		expect(document.querySelector('[role="status"]')?.textContent).toBe("Задачи не найдены");
+		expect(measurement(region("Показатели задачи"), "Идея → окончание")?.textContent).toBe("7 ч");
+		const input = await searchTask("COMPLETED FLOW");
+		expect(matchingTasks().map((option) => option.textContent)).toEqual([`${second.id} · ${second.title}`]);
+		for (const key of ["ArrowDown", "Enter"]) {
+			await act(async () => input.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true })));
+		}
+		expect(input.value).toBe(`${second.id} · ${second.title}`);
+		expect(measurement(region("Показатели задачи"), "Идея → окончание")?.textContent).toBe("4 ч");
+		const clear = [...region("Показатели задачи").querySelectorAll("button")].find((button) => button.textContent === "Сбросить");
+		await act(async () => clear?.click());
+		expect(input.value).toBe("");
+		expect(region("Показатели задачи").querySelector("a")).toBeNull();
+		verifyAverage("Идея → окончание", "5 ч 30 мин", 2);
+		expect(fetchDurations).toHaveBeenCalledTimes(1);
+	} finally {
+		fetchDurations.mockRestore();
 	}
 });
 
@@ -267,7 +328,7 @@ it("shows a failed read separately from an empty project and retries the unparam
 		await act(async () => retry?.click());
 		expect(requests.mock.calls.map(([url]) => url)).toEqual(["/api/stage-durations", "/api/stage-durations"]);
 		verifyAverage("Идея → окончание", "Нет данных", 0);
-		expect(selectByLabel("Задача").disabled).toBe(true);
+		expect(taskSearch().disabled).toBe(true);
 	} finally {
 		requests.mockRestore();
 	}

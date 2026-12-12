@@ -20,11 +20,12 @@ interface SuggestionInputProps extends Omit<ComponentProps<'input'>, 'onChange' 
   suggestOnFocus?: boolean;
   onChoose: (suggestion: string) => void;
   label: string;
+  emptyMessage?: string;
 }
 
 /** A controlled text input with an optional listbox, shared by chips and form role fields. */
 export function SuggestionInput({
-  value, onChange, suggestions, suggestOnFocus, onChoose, label, disabled, onKeyDown, ...inputProps
+  value, onChange, suggestions, suggestOnFocus, onChoose, label, emptyMessage, disabled, onKeyDown, onFocus, ...inputProps
 }: SuggestionInputProps) {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [hasTyped, setHasTyped] = useState(false);
@@ -36,6 +37,7 @@ export function SuggestionInput({
     ? suggestions.filter((item) => item.toLowerCase().includes(query))
     : [];
   const expanded = !disabled && showSuggestions && matches.length > 0;
+  const showEmpty = !disabled && showSuggestions && !!query && matches.length === 0 && !!emptyMessage;
   const activeSuggestion = expanded ? matches[activeIndex] : undefined;
 
   useEffect(() => {
@@ -63,7 +65,7 @@ export function SuggestionInput({
       } else {
         setActiveIndex(activeIndex <= 0 ? matches.length - 1 : activeIndex - 1);
       }
-    } else if (expanded && e.key === 'Escape') {
+    } else if ((expanded || showEmpty) && e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       closeSuggestions();
@@ -86,7 +88,10 @@ export function SuggestionInput({
         aria-expanded={suggestions ? expanded : undefined}
         aria-controls={expanded ? listId : undefined}
         aria-activedescendant={activeSuggestion ? `${listId}-${activeIndex}` : undefined}
-        onFocus={() => setShowSuggestions(true)}
+        onFocus={(event) => {
+          setShowSuggestions(true);
+          onFocus?.(event);
+        }}
         onClick={suggestOnFocus ? () => setShowSuggestions(true) : undefined}
         onBlur={closeSuggestions}
         value={value}
@@ -99,6 +104,11 @@ export function SuggestionInput({
         onKeyDown={handleKeyDown}
         disabled={disabled}
       />
+      {showEmpty && (
+        <p role="status" className="absolute left-0 top-full z-10 mt-1 w-full rounded-control border border-line bg-surface px-3 py-2 text-sm text-ink-3 shadow-lg">
+          {emptyMessage}
+        </p>
+      )}
       {expanded && (
         <ul
           id={listId}

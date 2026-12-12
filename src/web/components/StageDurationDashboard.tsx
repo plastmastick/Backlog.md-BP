@@ -2,11 +2,16 @@ import { useEffect, useState } from "react";
 import type { StageDurationSnapshot, StageDurationTask } from "../../utils/stage-durations";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { type TranslateFn, useI18n } from "../contexts/I18nContext";
+import { SuggestionInput } from "./ChipInput";
 import TaskLink from "./TaskLink";
 import { IDEA_INTERVALS, StageDurationRow, TaskStageMetrics } from "./TaskStageDurations";
 import { Button, INPUT_FIELD } from "./ui";
 
 export const STAGE_DURATIONS_TAB = { id: "stage-durations" } as const;
+
+const GUIDE_STEPS = ["stageDurations.guideFilter", "stageDurations.guideTask", "stageDurations.guideHistory"] as const;
+
+const taskLabel = (task: StageDurationTask) => `${task.id} · ${task.title}`;
 
 const ROLE_FILTERS = [
 	{ field: "assignee", labelKey: "common.assignee" },
@@ -77,6 +82,7 @@ export function StageDurationDashboard({ refreshVersion }: { refreshVersion?: nu
 	const [request, setRequest] = useState(0);
 	const [filters, setFilters] = useState<RoleFilters>({});
 	const [selectedTaskId, setSelectedTaskId] = useState("");
+	const [taskQuery, setTaskQuery] = useState<string | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Board refreshes and explicit retries each request a new snapshot.
 	useEffect(() => {
 		let active = true;
@@ -126,9 +132,21 @@ export function StageDurationDashboard({ refreshVersion }: { refreshVersion?: nu
 	}
 	const averages = calculateAverages(snapshot, activeFilters, t);
 	const selectedTask = tasks.find((task) => task.id === selectedTaskId);
+	const taskChoices = new Map(tasks.map((task) => [taskLabel(task), task.id]));
 
 	return (
 		<div className="grid items-start gap-4 panel-gutter pt-4 pb-10 lg:grid-cols-2">
+			<div className="overview-card min-w-0 space-y-2 p-3 lg:col-span-2">
+				<p className="text-sm text-ink-2">{t("stageDurations.description")}</p>
+				<details>
+					<summary className="w-fit cursor-pointer text-sm font-medium text-ink hover:text-accent-text focus-ring">
+						{t("stageDurations.guide")}
+					</summary>
+					<ol className="mt-2 list-decimal space-y-1 ps-5 text-sm text-ink-2">
+						{GUIDE_STEPS.map((key) => <li key={key}>{t(key)}</li>)}
+					</ol>
+				</details>
+			</div>
 			<section aria-label={t("stageDurations.averages")} className="overview-card min-w-0 space-y-3 p-3">
 				<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
 					<h2 className="section-caption">{t("stageDurations.averages")}</h2>
@@ -166,20 +184,37 @@ export function StageDurationDashboard({ refreshVersion }: { refreshVersion?: nu
 			</section>
 			<section aria-label={t("stageDurations.taskMetrics")} className="overview-card min-w-0 space-y-3 p-3">
 				<h2 className="section-caption">{t("stageDurations.taskMetrics")}</h2>
-				<label className="block min-w-0 space-y-1 text-xs font-medium text-ink-2">
-					<span>{t("stageDurations.task")}</span>
-					<select
-						className={`${INPUT_FIELD} min-w-0`}
-						disabled={tasks.length === 0}
-						value={selectedTask?.id ?? ""}
-						onChange={(event) => setSelectedTaskId(event.target.value)}
-					>
-						<option value="">{t(tasks.length === 0 ? "stats.noTasks" : "stageDurations.selectTask")}</option>
-						{tasks.map((task) => (
-							<option key={task.id} value={task.id}>{`${task.id} · ${task.title}`}</option>
-						))}
-					</select>
-				</label>
+				<div className="min-w-0 space-y-1">
+					<label htmlFor="stage-duration-task" className="block text-xs font-medium text-ink-2">
+						{t("stageDurations.task")}
+					</label>
+					<div className="flex items-start gap-2">
+						<div className="relative min-w-0 flex-1" onBlur={() => setTaskQuery(null)}>
+							<SuggestionInput
+								id="stage-duration-task"
+								className={`${INPUT_FIELD} min-w-0`}
+								label={t("stageDurations.task")}
+								placeholder={t(tasks.length === 0 ? "stats.noTasks" : "stageDurations.searchTask")}
+								emptyMessage={t("stageDurations.noMatchingTasks")}
+								autoComplete="off"
+								disabled={tasks.length === 0}
+								suggestOnFocus
+								suggestions={[...taskChoices.keys()]}
+								value={taskQuery ?? (selectedTask ? taskLabel(selectedTask) : "")}
+								onChange={setTaskQuery}
+								onFocus={(event) => event.currentTarget.select()}
+								onChoose={(label) => {
+									const id = taskChoices.get(label);
+									if (id) setSelectedTaskId(id);
+									setTaskQuery(null);
+								}}
+							/>
+						</div>
+						{selectedTask && (
+							<Button onClick={() => setSelectedTaskId("")}>{t("stageDurations.clearTask")}</Button>
+						)}
+					</div>
+				</div>
 				{selectedTask && (
 					<>
 						<TaskLink

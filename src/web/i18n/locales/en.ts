@@ -9,7 +9,18 @@ const stageDurations = {
 	"stageDurations.tester": "Tester",
 	"stageDurations.taskMetrics": "Task metrics",
 	"stageDurations.task": "Task",
-	"stageDurations.selectTask": "Select a task",
+	"stageDurations.searchTask": "Search by ID or title",
+	"stageDurations.noMatchingTasks": "No matching tasks",
+	"stageDurations.clearTask": "Clear",
+	"stageDurations.description":
+		"See how much calendar time tasks spend in each stage and how long they take to start and finish. This includes waiting time, not just time spent working.",
+	"stageDurations.guide": "How to read this dashboard",
+	"stageDurations.guideFilter":
+		"Role filters affect only the averages. For each task, time from every completed pass through a stage is added together. Time in the current stage is shown separately and excluded from averages.",
+	"stageDurations.guideTask":
+		"Find a task by ID or part of its title to compare it with the averages. Start is the first confirmed entry into DEV; finish is the most recent entry into Done while the task remains done.",
+	"stageDurations.guideHistory":
+		"No data means a duration could not be measured. A measured zero counts toward the average. Incomplete history means some transitions were recorded, but the stage at task creation is not confirmed. The dashboard counts included tasks with incomplete history separately.",
 	"stageDurations.title": "Stage durations",
 	"stageDurations.noData": "No data",
 	"stageDurations.underMinute": "< 1 min",
@@ -19,8 +30,8 @@ const stageDurations = {
 	"stageDurations.sample": "Tasks: {count}",
 	"stageDurations.sampleIncomplete": "Tasks: {count} · with incomplete history: {incomplete}",
 	"stageDurations.incompleteHistory": "Incomplete history",
-	"stageDurations.closedVisits": "Closed visits",
-	"stageDurations.currentVisit": "Current visit: {status}",
+	"stageDurations.completedStages": "Completed stages",
+	"stageDurations.currentStage": "Current stage: {status}",
 	"stageDurations.ideaToStart": "Idea → start",
 	"stageDurations.ideaToFinish": "Idea → finish",
 };
