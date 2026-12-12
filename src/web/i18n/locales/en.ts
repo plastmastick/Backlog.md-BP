@@ -226,6 +226,10 @@ export const en = {
 	"tasks.readOnlyBranch": "Read-only task from the {branch} branch",
 
 	"board.allTasksLane": "All tasks",
+	"board.showGroupStages": "Show stages in {group}",
+	"board.hideGroupStages": "Hide stages in {group}",
+	"board.showOnlyStage": "Show only {stage}",
+	"board.clearGroupStageFilter": "Clear stage filter in {group}",
 	"board.noMilestoneLane": "No milestone",
 	"board.taskSelection": "Task selection",
 	"board.selectedCount": "{count} selected",

@@ -223,6 +223,10 @@ export const ptBR = {
 	"tasks.readOnlyBranch": "Tarefa somente leitura da branch {branch}",
 
 	"board.allTasksLane": "Todas as tarefas",
+	"board.showGroupStages": "Mostrar etapas em {group}",
+	"board.hideGroupStages": "Ocultar etapas em {group}",
+	"board.showOnlyStage": "Mostrar apenas {stage}",
+	"board.clearGroupStageFilter": "Limpar o filtro de etapas em {group}",
 	"board.noMilestoneLane": "Sem marco",
 	"board.taskSelection": "Seleção de tarefas",
 	"board.selectedCount": "{count} selecionada(s)",

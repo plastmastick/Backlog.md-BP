@@ -853,7 +853,15 @@ describe("Web board status groups", () => {
 		if (!group) throw new Error(`Missing group ${label}`);
 		return group;
 	};
-	const toggleStage = (scope: HTMLElement, label: string) => act(() => findButton(scope, label).click());
+	const groupButton = (scope: HTMLElement, label: string): HTMLButtonElement => {
+		const button = Array.from(scope.querySelectorAll("button")).find(node => node.getAttribute("aria-label") === label);
+		if (!button) throw new Error(`Missing group action ${label}`);
+		return button;
+	};
+	const clickGroupAction = (scope: HTMLElement, label: string) => act(() => groupButton(scope, label).click());
+	const openGroup = (scope: HTMLElement, title: string) => clickGroupAction(getGroup(scope, title), `Show stages in ${title}`);
+	const toggleStage = (scope: HTMLElement, title: string) => clickGroupAction(scope, `Show only ${title}`);
+	const groupCount = (scope: HTMLElement) => scope.querySelector(":scope > header > span")?.textContent;
 	const headings = (scope: HTMLElement) => Array.from(scope.querySelectorAll("h3"), (heading) => heading.textContent);
 
 	it("places groups by workflow order, leaves ordinary columns flat, and does not duplicate cards", () => {
@@ -861,6 +869,21 @@ describe("Web board status groups", () => {
 		expect(headings(container)).toEqual(statuses);
 
 		rerenderBoard(() => {}, board);
+		const group = getGroup(container, drafting.title);
+		const toggle = groupButton(group, "Show stages in Drafting");
+		expect(headings(container)).toEqual(["Queue", "Drafting", "Approval", "Published"]);
+		expect(groupCount(group)).toBe("2");
+		expect(group.contains(getCard(container, "SAMPLE-4"))).toBe(true);
+		expect(group.contains(getCard(container, "SAMPLE-2"))).toBe(true);
+		expect(group.querySelector('[aria-label="Column actions"]')).toBeNull();
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		expect(toggle.title).toBe("Show stages in Drafting");
+		expect(container.querySelectorAll('[draggable="true"]')).toHaveLength(tasks.length);
+		openGroup(container, drafting.title);
+		openGroup(container, approval.title);
+		expect(toggle.getAttribute("aria-expanded")).toBe("true");
+		expect(toggle.title).toBe("Hide stages in Drafting");
+		expect(groupCount(group)).toBe("2");
 		expect(headings(container)).toEqual([
 			"Queue", "Drafting", "First draft", "Copy edit", "Approval", "Peer check", "Final check", "Published",
 		]);
@@ -875,6 +898,8 @@ describe("Web board status groups", () => {
 
 	it("clears a removed focused stage without clearing focus in other groups", () => {
 		const container = renderBoard(() => {}, board);
+		openGroup(container, drafting.title);
+		openGroup(container, approval.title);
 		toggleStage(getGroup(container, drafting.title), "First draft");
 		toggleStage(getGroup(container, approval.title), "Final check");
 		const revised = { ...drafting, stages: [{ status: "Queue", title: "Intake" }, drafting.stages[1]!] };
@@ -905,24 +930,40 @@ describe("Web board status groups", () => {
 			const releaseDrafting = getGroup(releaseLane, drafting.title);
 			const untouchedQueue = getColumn(mainLane, "Queue").textContent;
 
+			openGroup(mainLane, drafting.title);
+			openGroup(mainLane, approval.title);
+			expect(headings(releaseDrafting)).toEqual(["Drafting"]);
+			openGroup(releaseLane, drafting.title);
+			expect(groupCount(mainDrafting)).toBe("2");
+			expect(groupCount(releaseDrafting)).toBe("1");
+			const filter = groupButton(mainDrafting, "Show only First draft");
+			expect(filter.getAttribute("aria-pressed")).toBe("false");
+			expect(filter.title).toBe("Show only First draft");
 			toggleStage(mainDrafting, "First draft");
 			toggleStage(mainApproval, "Final check");
+			expect(filter.getAttribute("aria-pressed")).toBe("true");
+			expect(filter.title).toBe("Clear stage filter in Drafting");
+			expect(groupCount(mainDrafting)).toBe("2");
 			expect(headings(mainDrafting)).toEqual(["Drafting", "First draft"]);
 			expect(headings(mainApproval)).toEqual(["Approval", "Final check"]);
 			expect(headings(releaseDrafting)).toEqual(["Drafting", "First draft", "Copy edit"]);
 			expect(getColumn(releaseDrafting, "First draft").querySelector('[draggable="true"]')).toBeNull();
 			const untouchedApproval = mainApproval.textContent;
-			toggleStage(mainDrafting, "Drafting");
+			clickGroupAction(mainDrafting, "Clear stage filter in Drafting");
 			expect(headings(mainDrafting)).toEqual(["Drafting", "First draft", "Copy edit"]);
 			expect(mainApproval.textContent).toBe(untouchedApproval);
 			expect(getColumn(mainLane, "Queue").textContent).toBe(untouchedQueue);
+			toggleStage(mainDrafting, "First draft");
+			clickGroupAction(mainDrafting, "Hide stages in Drafting");
+			expect(headings(mainDrafting)).toEqual(["Drafting"]);
+			expect(mainDrafting.contains(getCard(mainLane, "SAMPLE-2"))).toBe(true);
+			openGroup(mainLane, drafting.title);
+			expect(headings(mainDrafting)).toEqual(["Drafting", "First draft", "Copy edit"]);
 
 			act(() => activeRoot?.unmount());
 			activeRoot = createRoot(container);
 			rerenderBoard(() => {}, options);
-			expect(headings(getGroup(getGroup(container, "No milestone"), approval.title))).toEqual([
-				"Approval", "Peer check", "Final check",
-			]);
+			expect(headings(getGroup(getGroup(container, "No milestone"), approval.title))).toEqual(["Approval"]);
 			expect(fetch).not.toHaveBeenCalled();
 		} finally {
 			fetch.mockRestore();
@@ -943,9 +984,12 @@ describe("Web board status groups", () => {
 			};
 			const container = renderBoard(() => {}, options);
 			const group = getGroup(container, drafting.title);
-			const parentButton = findButton(group, drafting.title);
+			const parentButton = groupButton(group, "Show stages in Drafting");
 			const drop = (target: HTMLElement, status: string) =>
 				act(async () => dispatchDrop(target, { "text/plain": source.id, "text/status": status }));
+			await drop(getCard(group, "SAMPLE-4"), "Queue");
+			expect(reorder).not.toHaveBeenCalled();
+			openGroup(container, drafting.title);
 			for (const target of [parentButton, parentButton.parentElement!, group.lastElementChild as HTMLElement, container]) {
 				await drop(target, "Queue");
 			}
@@ -959,7 +1003,7 @@ describe("Web board status groups", () => {
 			expect(edit.contains(getCard(container, source.id))).toBe(true);
 
 			const draft = getColumn(group, "First draft");
-			await drop(findButton(draft, "First draft"), "Editing");
+			await drop(groupButton(draft, "Show only First draft"), "Editing");
 			expect(reorder).toHaveBeenNthCalledWith(2, {
 				taskId: source.id, targetStatus: "Writing", orderedTaskIds: ["SAMPLE-4", source.id],
 			});
@@ -984,12 +1028,13 @@ describe("Web board status groups", () => {
 		try {
 			const container = renderBoard(() => {}, props);
 			const group = getGroup(container, drafting.title);
-			expect(headings(container)).toEqual(["Drafting", "First draft", "Copy edit"]);
+			expect(headings(container)).toEqual(["Drafting"]);
+			openGroup(container, drafting.title);
 			toggleStage(group, "First draft");
 			const card = getCard(container, source.id);
 			await dispatchDragStart(card);
 			await act(async () => { await Bun.sleep(0); });
-			expect(headings(getGroup(container, approval.title))).toEqual(["Approval", "Peer check", "Final check"]);
+			expect(headings(getGroup(container, approval.title))).toEqual(["Approval"]);
 			expect(headings(group)).toEqual(["Drafting", "First draft"]);
 
 			await act(async () => dispatchDrop(getColumn(container, "Published"), {
@@ -997,7 +1042,8 @@ describe("Web board status groups", () => {
 			}));
 			expect(headings(container)).toEqual(["Drafting", "First draft", "Published"]);
 			expect(getColumn(group, "First draft").querySelector('[draggable="true"]')).toBeNull();
-			toggleStage(group, drafting.title);
+			expect(groupCount(group)).toBe("0");
+			clickGroupAction(group, "Clear stage filter in Drafting");
 			expect(headings(container)).toEqual(["Published"]);
 		} finally {
 			reorder.mockRestore();
@@ -1008,6 +1054,8 @@ describe("Web board status groups", () => {
 		const move = spyOn(apiClient, "moveTasks").mockResolvedValue({ success: true, tasks: [], changedTasks: [], failures: [] });
 		try {
 			const container = renderBoard(() => {}, board);
+			openGroup(container, drafting.title);
+			openGroup(container, approval.title);
 			for (const id of ["SAMPLE-4", "SAMPLE-2", "SAMPLE-1"]) await clickCard(getCard(container, id), { ctrlKey: true });
 			toggleStage(getGroup(container, drafting.title), "First draft");
 			expect(selectedCardIds(container)).toEqual(["SAMPLE-1", "SAMPLE-4"]);
@@ -1027,6 +1075,7 @@ describe("Web board status groups", () => {
 		const reorder = spyOn(apiClient, "reorderTask").mockResolvedValue({ success: true, task: highPriority, changedTasks: [] });
 		try {
 			const container = renderBoard(() => {}, { ...board, tasks: [oldest, highPriority] });
+			openGroup(container, drafting.title);
 			const column = getColumn(container, "First draft");
 			act(() => column.querySelector<HTMLButtonElement>('button[aria-label="Column actions"]')?.click());
 			await act(async () => findButton(column, "Sort by Priority").click());

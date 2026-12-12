@@ -1,6 +1,7 @@
 import React from 'react';
 import { type Task } from '../../types';
 import { compareTaskIds, sortByPriority } from '../../utils/task-sorting';
+import { createStatusResolver } from '../../utils/terminal-status';
 import type { ReorderTaskPayload } from '../lib/api';
 import type { SubtaskLevels, TaskNesting } from '../lib/task-nesting';
 import { parseStoredUtcDate } from '../../utils/utc-timestamp.ts';
@@ -10,6 +11,8 @@ import CleanupButton from './CleanupButton';
 import ColumnQuickAdd from './ColumnQuickAdd';
 import StatusMark from './StatusMark';
 import TaskCard from './TaskCard';
+
+export const COLUMN_ACTION_BUTTON = 'inline-flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors duration-150 hover:bg-hover hover:text-ink focus-ring aria-pressed:bg-surface aria-pressed:text-accent-text disabled:pointer-events-none disabled:opacity-50';
 
 const SORT_BY_PRIORITY_ICON = 'M3 4h13M3 8h9m-9 4h6m4 0l4-4m0 0l4 4m-4-4v12';
 const SORT_BY_DUE_DATE_ICON = 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z';
@@ -26,8 +29,9 @@ const SortIcon = ({ path }: { path: string }) => (
 
 interface TaskColumnProps {
   hidden?: boolean;
-  status: string;
-  stageFilter?: { title: string; selected: boolean; onSelect: () => void };
+  /** Absent in a group summary, which is a drag source but not a destination. */
+  status?: string;
+  stageHeading?: { title: string; action: React.ReactNode };
   /** The configured statuses in workflow order, for the status mark of the column. */
   statuses: string[];
   tasks: Task[];
@@ -98,7 +102,7 @@ const sortByDueDate = (tasks: Task[]): Task[] => {
 const TaskColumn: React.FC<TaskColumnProps> = ({
   hidden,
   status,
-  stageFilter,
+  stageHeading,
   statuses,
   tasks,
   onOpenTask,
@@ -129,12 +133,13 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   const [draggedTaskId, setDraggedTaskId] = React.useState<string | null>(null);
   const [dropPosition, setDropPosition] = React.useState<{ index: number; position: 'before' | 'after' | 'self' } | null>(null);
   const headingId = React.useId();
-  const title = stageFilter?.title ?? status;
-  const canDropTask = Boolean(onTaskReorder || onBatchMove);
-  const canReorderColumn = Boolean(onTaskReorder) && tasks.length > 1 && tasks.every(task => !task.branch);
+  const title = stageHeading?.title ?? status;
+  const resolveSummaryStatus = status === undefined ? createStatusResolver(statuses) : null;
+  const canDropTask = status !== undefined && Boolean(onTaskReorder || onBatchMove);
+  const canReorderColumn = canDropTask && Boolean(onTaskReorder) && tasks.length > 1 && tasks.every(task => !task.branch);
 
   const emitColumnReorder = (orderedTaskIds: string[]) => {
-    if (!onTaskReorder || !canReorderColumn) {
+    if (status === undefined || !onTaskReorder || !canReorderColumn) {
       return;
     }
 
@@ -165,6 +170,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   };
 
   const handleDrop = (e: React.DragEvent, positionOnCard?: NonNullable<typeof dropPosition>) => {
+    if (status === undefined) return;
     e.preventDefault();
     setIsDragOver(false);
     setDropPosition(null);
@@ -270,9 +276,9 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     setDropPosition({ index, position: event.clientY - top < height / 2 ? 'before' : 'after' });
   };
 
-  const startTaskDrag = (taskId: string) => {
+  const startTaskDrag = (taskId: string, taskStatus: string) => {
     setDraggedTaskId(taskId);
-    onDragStart?.({ status, laneId: laneId ?? null });
+    onDragStart?.({ status: taskStatus, laneId: laneId ?? null });
   };
 
   const finishTaskDrag = () => {
@@ -308,42 +314,34 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
   return (
     <div
-      role="group"
-      aria-labelledby={headingId}
+      role={status !== undefined ? 'group' : undefined}
+      aria-labelledby={status !== undefined ? headingId : undefined}
       hidden={hidden}
-      className={`flex min-h-24 min-w-0 flex-col gap-2 rounded-panel border p-2 transition-colors duration-200 ${
+      className={status === undefined ? 'flex min-h-16 min-w-0 flex-col gap-2' : `flex min-h-24 min-w-0 flex-col gap-2 rounded-panel border p-2 transition-colors duration-200 ${
         isDropTarget
           ? 'border-accent-strong bg-hover'
           : 'border-line-soft bg-surface-2/70'
       }`}
       {...dropEvents}
     >
-      <div className={`relative flex ${stageFilter ? 'min-h-8' : 'h-8'} items-center gap-1.5 px-1`}>
+      {status !== undefined && title !== undefined && <div className={`relative flex ${stageHeading ? 'min-h-8' : 'h-8'} items-center gap-1.5 px-1`}>
         <StatusMark status={status} statuses={statuses} decorative />
         <h3 id={headingId} className="min-w-0 text-[13px] font-semibold text-ink wrap-anywhere">
-          {stageFilter ? (
-            <button
-              type="button"
-              aria-pressed={stageFilter.selected}
-              onClick={stageFilter.onSelect}
-              className="rounded-control px-1 py-0.5 text-left hover:bg-hover focus-ring aria-pressed:bg-surface aria-pressed:text-accent-text"
-            >
-              {title}
-            </button>
-          ) : title}
+          {title}
         </h3>
         <span className="rounded-chip border border-line-soft bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-ink-3">
           {tasks.length}
         </span>
 
         <span className="ml-auto flex items-center gap-0.5">
+          {stageHeading?.action}
           {onQuickCreateTask && (
             <button
               type="button"
               onClick={() => setIsQuickAdding(true)}
               aria-label={t('board.addTaskToColumn', { status: title })}
               title={t('board.addTaskToColumn', { status: title })}
-              className="inline-flex size-7 items-center justify-center rounded-control text-ink-3 transition-colors duration-150 hover:bg-hover hover:text-ink focus-ring"
+              className={COLUMN_ACTION_BUTTON}
             >
               <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                 <path d="M8 3.5v9M3.5 8h9" />
@@ -373,15 +371,16 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
             />
           )}
         </span>
-      </div>
+      </div>}
 
       <div className="space-y-2">
-        {tasks.map((task, index) => (
-          <div
+        {tasks.map((task, index) => {
+          const taskStatus = status ?? resolveSummaryStatus?.(task.status) ?? task.status;
+          return <div
             key={task.id}
             className="relative"
-            onDragOver={onTaskReorder ? (event) => handleCardDragOver(event, task.id, index) : undefined}
-            onDrop={onTaskReorder ? (event) => {
+            onDragOver={canDropTask && onTaskReorder ? (event) => handleCardDragOver(event, task.id, index) : undefined}
+            onDrop={canDropTask && onTaskReorder ? (event) => {
               // Only an actual drop on this card may use its insertion position. All column gaps append.
               event.stopPropagation();
               handleDrop(event, dropPosition?.index === index ? dropPosition : undefined);
@@ -403,9 +402,9 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
               isSelectionDragging={isSelectionDragging}
               onSelectionDragChange={onSelectionDragChange}
               onSelect={taskSelectionHandler(task.id, index)}
-              onDragStart={canDropTask ? () => startTaskDrag(task.id) : undefined}
-              onDragEnd={canDropTask ? finishTaskDrag : undefined}
-              status={status}
+              onDragStart={onDragStart ? () => startTaskDrag(task.id, taskStatus) : undefined}
+              onDragEnd={onDragStart ? finishTaskDrag : undefined}
+              status={taskStatus}
               laneId={laneId}
               priorities={priorityOrder}
               dateFormat={dateFormat}
@@ -415,8 +414,8 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
             {dropPosition?.index === index && dropPosition.position === 'after' && (
               <div data-drop-indicator className="mt-2 h-1 animate-pulse rounded-circle bg-accent-strong" />
             )}
-          </div>
-        ))}
+          </div>;
+        })}
 
         {/* Drop zone indicator - only show in different columns */}
         {isDragOver && dragSourceStatus !== status && (
@@ -427,14 +426,14 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
         {isEmpty && !isDragOver && !isQuickAdding && (
           <div className="py-2 text-center text-xs text-ink-3 transition-colors duration-200">
-            {dragSourceStatus && dragSourceStatus !== status
+            {canDropTask && dragSourceStatus && dragSourceStatus !== status
               ? t('board.dropToMove')
               : t('board.emptyColumn')}
           </div>
         )}
       </div>
 
-      {onQuickCreateTask && (
+      {status !== undefined && title !== undefined && onQuickCreateTask && (
         <ColumnQuickAdd
           columnTitle={title}
           isOpen={isQuickAdding}

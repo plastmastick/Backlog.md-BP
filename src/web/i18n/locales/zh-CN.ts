@@ -222,6 +222,10 @@ export const zhCN = {
 	"tasks.readOnlyBranch": "来自 {branch} 分支的只读任务",
 
 	"board.allTasksLane": "全部任务",
+	"board.showGroupStages": "显示 {group} 中的阶段",
+	"board.hideGroupStages": "隐藏 {group} 中的阶段",
+	"board.showOnlyStage": "仅显示 {stage}",
+	"board.clearGroupStageFilter": "清除 {group} 中的阶段筛选",
 	"board.noMilestoneLane": "无里程碑",
 	"board.taskSelection": "任务选择",
 	"board.selectedCount": "已选 {count} 项",

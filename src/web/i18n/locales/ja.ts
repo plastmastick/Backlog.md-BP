@@ -224,6 +224,10 @@ export const ja = {
 	"tasks.readOnlyBranch": "{branch} ブランチからの読み取り専用タスク",
 
 	"board.allTasksLane": "すべてのタスク",
+	"board.showGroupStages": "{group} のステージを表示",
+	"board.hideGroupStages": "{group} のステージを非表示",
+	"board.showOnlyStage": "{stage} のみ表示",
+	"board.clearGroupStageFilter": "{group} のステージフィルターを解除",
 	"board.noMilestoneLane": "マイルストーンなし",
 	"board.taskSelection": "タスク選択",
 	"board.selectedCount": "{count} 件選択中",

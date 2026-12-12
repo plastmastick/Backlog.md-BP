@@ -224,6 +224,10 @@ export const de = {
 	"tasks.readOnlyBranch": "Schreibgeschützte Aufgabe aus dem Branch {branch}",
 
 	"board.allTasksLane": "Alle Aufgaben",
+	"board.showGroupStages": "Phasen in {group} anzeigen",
+	"board.hideGroupStages": "Phasen in {group} ausblenden",
+	"board.showOnlyStage": "Nur {stage} anzeigen",
+	"board.clearGroupStageFilter": "Phasenfilter in {group} zurücksetzen",
 	"board.noMilestoneLane": "Kein Meilenstein",
 	"board.taskSelection": "Aufgabenauswahl",
 	"board.selectedCount": "{count} ausgewählt",
