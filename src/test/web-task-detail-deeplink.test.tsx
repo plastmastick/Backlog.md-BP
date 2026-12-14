@@ -843,7 +843,7 @@ describe("task detail routes", () => {
 			const choices = () => Array.from(taskPageOf(container)!.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Work options"] input[type="checkbox"]'));
 			const selected = () => choices().map((input) => input.checked);
 			expect(selected()).toEqual([true, false, false]);
-			const change = async (option: number, workOptions: Task["workOptions"], success: boolean) => {
+			const change = async (option: number, workOptions: Task["workOptions"], success: boolean, lockWarning?: string) => {
 				const operation = new FetchOperation("work options update", [{
 					label: "options", match: (url, init) => url.pathname === `/api/tasks/${task.id}` && init?.method === "PUT", manual: true,
 				}]);
@@ -854,16 +854,19 @@ describe("task detail routes", () => {
 				await act(async () => {
 					if (success) {
 						Object.assign(task, { workOptions, revision: `${task.revision}-next` });
-						operation.respond("options", json(task));
+						operation.respond("options", json({ ...task, lockWarning }));
 					} else {
 						operation.respond("options", Response.json({ error: "Sample write refused" }, { status: 400 }));
 					}
 					await operation.settle("options");
 				});
 				operation.finish();
+				expect(operation.calls.filter(({ init }) => init?.method === "PUT")).toHaveLength(1);
 			};
-			await change(1, ["llm-areview", "llm-dev"], true);
+			const warning = "Sample edit saved; lock could not be released.";
+			await change(1, ["llm-areview", "llm-dev"], true, warning);
 			expect(selected()).toEqual([true, true, false]);
+			expect(taskPageOf(container)?.querySelector('[role="status"]')?.textContent).toContain(warning);
 			await change(2, ["llm-areview", "llm-dev", "llm-qa"], false);
 			expect(selected()).toEqual([true, true, false]);
 			expect(taskPageOf(container)?.querySelector('[role="alert"]')?.textContent).toContain("Sample write refused");
@@ -1423,6 +1426,8 @@ describe("task detail routes", () => {
 	it("makes the canonical ID selectable on a masked task and keeps the address canonical", async () => {
 		boardProjects = [{ key: "alpha", name: "Sample Alpha", code: "ALP" }];
 		const task = tasks[0]!;
+		const status = task.status;
+		task.status = "Draft";
 		task.projectKey = "alpha";
 		try {
 			const container = await renderApp(`/tasks/${task.id}`);
@@ -1433,7 +1438,9 @@ describe("task detail routes", () => {
 			expect(field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0)).toBe(task.id);
 			expect(window.location.pathname).toContain(task.id);
 			expect(window.location.pathname).not.toContain("ALP-101");
+			expect(container.querySelector("#history")).not.toBeNull();
 		} finally {
+			task.status = status;
 			delete task.projectKey;
 		}
 	});

@@ -131,13 +131,16 @@ it("shows the local login hint without exposing either list when identity is not
 });
 
 it("opens the normal task route with a history fragment from either list", async () => {
-	const base = { status: "Outline", stage: "Analysis", done: false, followed: true, responsible: "" };
+	const base = { projectKey: "alpha", status: "Draft", stage: "Analysis", done: false, followed: true, responsible: "" };
 	const sync = spyOn(apiClient, "syncTracker").mockResolvedValue({ login: "@sample-a", context: "old",
 		mine: [{ ...base, id: "SAMPLE-1", title: "One", roles: ["taskAuthor"] }],
 		followed: [{ ...base, id: "SAMPLE-2", title: "Two", roles: [] }],
 	});
 	try {
 		const container = await render();
+		const link = container.querySelector('[aria-label="My tasks"] li a');
+		expect(link?.getAttribute("href")).toMatch(/^\/(board|tasks)\/sample-1\b/i);
+		expect(link?.textContent).toContain("ALP-1");
 		for (const [label, id] of [["My tasks", "SAMPLE-1"], ["Followed tasks", "SAMPLE-2"]]) {
 			const menu = container.querySelector<HTMLButtonElement>(`section[aria-label="${label}"] button[aria-label="More actions"]`);
 			if (!menu) throw new Error("Missing row menu");

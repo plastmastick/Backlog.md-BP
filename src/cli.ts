@@ -36,7 +36,12 @@ import { pickTaskForEditWizard, runTaskCreateWizard, runTaskEditWizard } from ".
 import { watchJson } from "./commands/watch-json.ts";
 import { registerWorkspaceCommands, resolveWorkspaceTarget } from "./commands/workspace.ts";
 import { DEFAULT_DIRECTORIES, DEFAULT_FILES, DEFAULT_STATUSES } from "./constants/index.ts";
-import { CONTENT_RECORD_WORDS, describeContentRecordChange, formatCleanupResult } from "./core/backlog.ts";
+import {
+	CONTENT_RECORD_WORDS,
+	describeContentRecordChange,
+	formatCleanupResult,
+	TaskUpdateNotCommittedError,
+} from "./core/backlog.ts";
 import { applyProjectPlan, previewProjectPlan, reportBoardProjects } from "./core/board-project-report.ts";
 import {
 	applyCliConfigSet,
@@ -2842,8 +2847,10 @@ async function runEditCommand(target: EditCommandTarget, requestedIds: string[] 
 			try {
 				const updated = await target.update(core, existing, input);
 				changesMayBeApplied = true;
+				if ("lockWarning" in updated) console.error(updated.lockWarning);
 				return updated;
 			} catch (error) {
+				if (error instanceof TaskUpdateNotCommittedError && error.lockWarning) console.error(error.lockWarning);
 				const after = await read(existing.filePath);
 				// A file that cannot be read counts as changed, so the sentence is never a guess.
 				if (!before || !after || !before.equals(after)) {

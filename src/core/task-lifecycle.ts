@@ -13,6 +13,7 @@ import {
 import { decisionIdsEqual } from "../utils/decision-id.ts";
 import { decisionMatchesAnswer } from "../utils/decision-source-question.ts";
 import { normalizeDueDate } from "../utils/due-date.ts";
+import { DRAFT_PREFIX, extractAnyPrefix } from "../utils/prefix-config.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 
 export class TaskProjectError extends Error {}
@@ -53,9 +54,9 @@ export interface TaskCapabilities {
 	readOnlyReason?: TaskReadOnlyReason;
 }
 
-export function isDraftTaskRecord(task: Pick<Task, "status">, isDraft?: boolean): boolean {
+export function isDraftTaskRecord(task: Pick<Task, "id">, isDraft?: boolean): boolean {
 	if (isDraft !== undefined) return isDraft;
-	return (task.status ?? "").trim().toLowerCase() === "draft";
+	return extractAnyPrefix(task.id) === DRAFT_PREFIX;
 }
 
 function readOnlyCapabilities(reason: TaskReadOnlyReason, allowArchiveLifecycle = false): TaskCapabilities {

@@ -159,7 +159,9 @@ describe("CLI Integration", () => {
 
 			const help = await $`bun ${CLI_PATH} task --help`.cwd(TEST_DIR).nothrow().quiet();
 			expect(help.stdout.toString()).toContain("archive <taskId>");
-			expect(help.stdout.toString()).not.toContain("complete");
+			const commands = help.stdout.toString().split(/\r?\nCommands:\r?\n/)[1];
+			expect(commands).toBeDefined();
+			expect(commands).not.toMatch(/^\s+complete(?=\s|\||$)/m);
 		});
 
 		it("refuses to change an archived task and says that it is archived", async () => {

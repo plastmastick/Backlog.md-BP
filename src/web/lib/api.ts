@@ -663,7 +663,10 @@ export class ApiClient {
 		});
 	}
 
-	async updateTask(id: string, updates: TaskUpdateRequest): Promise<Task & { commitWarning?: string }> {
+	async updateTask(
+		id: string,
+		updates: TaskUpdateRequest,
+	): Promise<Task & { commitWarning?: string; lockWarning?: string }> {
 		const url = `${API_BASE}/tasks/${encodeURIComponent(id)}`;
 		const request = { method: "PUT", body: JSON.stringify(updates) };
 		// A lost response can follow a successful write, including a new history entry.

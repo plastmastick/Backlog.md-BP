@@ -11,6 +11,7 @@ import { copyToClipboard } from "../utils/clipboard.ts";
 import { areLabelSelectionsEqual, collectAvailableLabels } from "../utils/label-filter.ts";
 import { createMilestoneFilterValueResolver } from "../utils/milestone-filter.ts";
 import { getPriorityOptions } from "../utils/priority-config.ts";
+import { canonicalTaskId } from "../utils/task-id.ts";
 import { applyTaskFilters, createTaskSearchIndex } from "../utils/task-search.ts";
 import { compareTaskIds, sortTasks } from "../utils/task-sorting.ts";
 import { getTaskTypeValues, resolveTaskTypeValues } from "../utils/task-type-config.ts";
@@ -1737,7 +1738,20 @@ export async function renderBoardTui(
 				moveOp = null;
 				renderView();
 
-				const warning = [...failures.map(({ taskId, reason }) => `${taskId}: ${reason}`), lockWarning, commitWarning]
+				const requested = new Set(taskIds.map((id) => canonicalTaskId(id)));
+				const failedMoves = failures.filter(({ taskId }) => requested.has(canonicalTaskId(taskId)));
+				const failedOrder = failures.filter(({ taskId }) => !requested.has(canonicalTaskId(taskId)));
+				const describe = ({ taskId, reason }: { taskId: string; reason: string }) => `${taskId}: ${reason}`;
+				const warning = [
+					failedMoves.length
+						? `Could not move ${failedMoves.length} of the selected tasks: ${failedMoves.map(describe).join("; ")}`
+						: undefined,
+					failedOrder.length
+						? `Could not update the order of other cards: ${failedOrder.map(describe).join("; ")}`
+						: undefined,
+					lockWarning,
+					commitWarning,
+				]
 					.filter(Boolean)
 					.join("; ");
 				if (warning) showTransientFooter(` {yellow-fg}${warning}{/}`, 6000);

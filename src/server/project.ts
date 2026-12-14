@@ -26,11 +26,12 @@ import {
 } from "../core/task-lifecycle.ts";
 import { UuidPublicationError, UuidTaskPublisher } from "../core/uuid-task-publication.ts";
 import { readWorkspaceProjectCounts, readWorkspaceProjectData } from "../core/workspace.ts";
-import { isCreateLockError, isTaskLockError, ProjectFileError } from "../file-system/operations.ts";
+import { isConfigValueError, isCreateLockError, isTaskLockError, ProjectFileError } from "../file-system/operations.ts";
 import { watchProjectRecords } from "../file-system/watch-project-records.ts";
 import type { BacklogConfig, Task } from "../types/index.ts";
 import { isParticipantLogin, isParticipantRole } from "../utils/board-metadata.ts";
 import type { BrowserLoadingState } from "../utils/browser-loading-state.ts";
+import { isUsableConfig } from "../utils/config-watcher.ts";
 import { isAmbiguousIdError } from "../utils/entity-id.ts";
 import { resolveMilestoneInputForStorage } from "../utils/milestone-storage.ts";
 import { DRAFT_PREFIX, extractAnyPrefix, getTaskPrefixError } from "../utils/prefix-config.ts";
@@ -967,7 +968,11 @@ export class BrowserProject {
 			return Response.json(withTaskRoles(updatedTask));
 		} catch (error) {
 			if (error instanceof TaskUpdateNotCommittedError) {
-				return Response.json({ ...withTaskRoles(error.task), commitWarning: formatErrorForWeb(error.message) });
+				return Response.json({
+					...withTaskRoles(error.task),
+					commitWarning: formatErrorForWeb(error.message),
+					lockWarning: error.lockWarning,
+				});
 			}
 			if (error instanceof TaskChangedError) {
 				return Response.json({ error: error.message, code: "TASK_CHANGED" }, { status: 409 });
@@ -1173,8 +1178,15 @@ export class BrowserProject {
 	}
 
 	private async handleGetConfig(): Promise<Response> {
+		const filesystem = this.core.filesystem;
 		try {
-			const config = await this.core.filesystem.loadConfig({ useCache: false });
+			const config = await filesystem.loadConfig({ useCache: false, validate: isUsableConfig }).catch((error) => {
+				// Serve only a published snapshot for this config path during an invalid edit.
+				if (isConfigValueError(error) && filesystem.getCachedConfigContent(filesystem.configFilePath) !== null) {
+					return filesystem.loadConfig();
+				}
+				throw error;
+			});
 			if (!config) {
 				return Response.json({ error: "Configuration not found" }, { status: 404 });
 			}
@@ -1209,9 +1221,11 @@ export class BrowserProject {
 			if (this.id !== undefined && "participantRole" in input) {
 				return Response.json({ error: "Participant roles are only available on a standalone board" }, { status: 404 });
 			}
-			this.core.filesystem.invalidateConfigCache();
-			const currentConfig = await this.core.filesystem.loadConfig();
+			const filesystem = this.core.filesystem;
+			const { configFilePath, backlogDir } = filesystem;
+			const currentConfig = await filesystem.loadConfig({ useCache: false, validate: isUsableConfig });
 			if (!currentConfig) return Response.json({ error: "Configuration not found" }, { status: 404 });
+			const save = (config: BacklogConfig) => filesystem.saveConfig(config, { configFilePath, backlogDir });
 			if ("participantRole" in input) {
 				const update: unknown = input.participantRole;
 				if (
@@ -1233,7 +1247,7 @@ export class BrowserProject {
 				const participantRoles = { ...currentConfig.participantRoles };
 				if (update.role === null) delete participantRoles[key];
 				else participantRoles[key] = update.role;
-				await this.core.filesystem.saveConfig({ ...currentConfig, participantRoles });
+				await save({ ...currentConfig, participantRoles });
 				return Response.json({ login: update.login, role: update.role });
 			}
 
@@ -1243,7 +1257,7 @@ export class BrowserProject {
 				return Response.json({ error: applied.error }, { status: 400 });
 			}
 
-			await this.core.filesystem.saveConfig(applied.next);
+			await save(applied.next);
 			return Response.json(this.browserConfig(applied.next));
 		} catch (error) {
 			console.error("Error updating config:", error);

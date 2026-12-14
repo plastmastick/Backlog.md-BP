@@ -502,7 +502,8 @@ export default function TaskDetails({
           defaultDefinitionOfDone, createModeAssignee,
         });
         onTaskUpdated?.(updated);
-        setCommitWarning(updated.commitWarning ? { identity, message: updated.commitWarning } : undefined);
+        const warning = [updated.lockWarning, updated.commitWarning].filter(Boolean).join(" ");
+        setCommitWarning(warning ? { identity, message: warning } : undefined);
       }
       return updated;
     });
@@ -981,7 +982,8 @@ export default function TaskDetails({
         implementationNotes: notes,
         finalSummary,
         acceptanceCriteriaItems: criteria,
-        status,
+        // A numbered record can already have status Draft without being stored as a draft.
+        status: task && !isOpenDraft && task.status === status && status.trim().toLowerCase() === "draft" ? undefined : status,
         // Create starts with the configured defaultAssignee in the field, so what the field
         // holds is what the user meant: empty is an explicit "unassigned". Only a project
         // without a default has nothing to remove, so there a blank field still omits the

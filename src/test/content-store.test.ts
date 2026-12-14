@@ -430,7 +430,8 @@ describe("ContentStore", () => {
 		store.dispose();
 		const core = new Core(TEST_DIR);
 		await core.fs.ensureBacklogStructure();
-		const filePath = await core.fs.saveTask({ ...sampleTask, type: "bug" });
+		const initialTask = { ...sampleTask, type: "bug" };
+		const filePath = await core.fs.saveTask(initialTask);
 
 		const heldInitialLoad = createDeferredGate();
 		core.loadTasks = async () => {
@@ -442,12 +443,14 @@ describe("ContentStore", () => {
 
 		const storePromise = core.getContentStore();
 		await withTimeout(heldInitialLoad.started, "held Core initialization");
-		await core.updateTask({ ...sampleTask, filePath, type: "feature", rawContent: "## Description\nNew content" });
+		await core.updateTask({ ...initialTask, filePath, type: "feature", rawContent: "## Description\nNew content" });
 		heldInitialLoad.release();
 		store = await storePromise;
 
 		expect((await core.fs.loadTask(sampleTask.id))?.type).toBe("feature");
 		expect(store.getTasks()[0]?.type).toBe("feature");
+		await expect(core.updateTask({ ...initialTask, filePath, title: "Stale edit" })).rejects.toThrow("has changed");
+		expect((await core.fs.loadTask(sampleTask.id))?.type).toBe("feature");
 	});
 
 	it("does not let a local corpus refresh overwrite a concurrent task publication", async () => {

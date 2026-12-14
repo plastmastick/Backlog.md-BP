@@ -4,9 +4,10 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { FileSystem } from "../file-system/operations.ts";
 import { parseMarkdown } from "../markdown/parser.ts";
-import { extractIdFromFilename } from "../utils/prefix-config.ts";
+import { buildGlobPattern, extractIdFromFilename } from "../utils/prefix-config.ts";
 import { legacyTaskGeneration, preserveTaskGeneration } from "../utils/task-generation.ts";
-import { canonicalTaskId, isNumericTaskId } from "../utils/task-id.ts";
+import { canonicalTaskId, isNumericTaskId, isValidTaskId } from "../utils/task-id.ts";
+import { extractTaskIdFromFilename } from "../utils/task-path.ts";
 import { runStagedRepairTransaction } from "./duplicate-task-repair.ts";
 
 type Location = "active" | "completed" | "archived" | "uuid-queue";
@@ -52,6 +53,7 @@ async function scanBoardProjects(root: string, filesystem: FileSystem, collectTe
 	const cards: Card[] = [];
 	const identities = new Map<string, Card[]>();
 	const canonical = (id: string) => canonicalTaskId(id, prefix);
+	const taskFiles = new Bun.Glob(buildGlobPattern(prefix.toLowerCase()));
 	for (const [location, directory] of directories) {
 		const blockedDirectory = await firstNonDirectory(root, relativePath(directory));
 		if (blockedDirectory) {
@@ -63,7 +65,6 @@ async function scanBoardProjects(root: string, filesystem: FileSystem, collectTe
 			const path = relativePath(absolute);
 			if (isProjectApplyRecovery(name)) exceptions.push({ path, reason: "unfinished-project-apply" });
 			if (!/\.md$/i.test(name)) continue;
-			const fromName = location === "uuid-queue" ? name.slice(0, -3) : extractIdFromFilename(name, prefix);
 			const entry = await localEntry(absolute);
 			if (!entry?.isFile()) {
 				exceptions.push({ path, reason: "not-a-regular-file" });
@@ -92,14 +93,13 @@ async function scanBoardProjects(root: string, filesystem: FileSystem, collectTe
 				!title.trim() ||
 				typeof status !== "string" ||
 				!status.trim() ||
-				!fromName ||
 				(location === "uuid-queue"
 					? !UUID_CARD.test(id) ||
 						status.trim().toLowerCase() === "draft" ||
 						name !== `${id}.md` ||
 						parentId != null ||
 						(Array.isArray(frontmatter.subtasks) && frontmatter.subtasks.length > 0)
-					: !isNumericTaskId(id) || canonical(fromName) !== canonical(id))
+					: !matchesLocalTaskName(name, id))
 			) {
 				exceptions.push({ path, reason: "invalid-card-identity-or-metadata" });
 				continue;
@@ -122,11 +122,26 @@ async function scanBoardProjects(root: string, filesystem: FileSystem, collectTe
 		}
 	}
 
+	function matchesLocalTaskName(name: string, id: string): boolean {
+		if (isNumericTaskId(id)) {
+			const fromName = extractIdFromFilename(name, prefix);
+			return fromName !== null && canonical(fromName) === canonical(id);
+		}
+		const filenameId = extractTaskIdFromFilename(name);
+		return (
+			taskFiles.match(name) &&
+			isValidTaskId(id) &&
+			!UUID_CARD.test(id) &&
+			filenameId !== null &&
+			canonical(filenameId) === canonical(id)
+		);
+	}
+
 	const families = new Map<string, Card[]>();
 	for (const card of cards) {
 		const identity = canonical(card.id);
 		if ((identities.get(identity)?.length ?? 0) > 1) exceptions.push({ path: card.path, reason: "duplicate-id" });
-		const lastDot = identity.lastIndexOf(".");
+		const lastDot = isNumericTaskId(card.id) ? identity.lastIndexOf(".") : -1;
 		const expectedParent = lastDot < 0 ? undefined : identity.slice(0, lastDot);
 		if (expectedParent !== (card.parentId === undefined ? undefined : canonical(card.parentId))) {
 			exceptions.push({ path: card.path, reason: "parent-id-mismatch" });
@@ -135,7 +150,7 @@ async function scanBoardProjects(root: string, filesystem: FileSystem, collectTe
 			if (parents.length !== 1)
 				exceptions.push({ path: card.path, reason: parents.length ? "ambiguous-parent" : "missing-parent" });
 		}
-		const rootId = identity.split(".")[0] ?? identity;
+		const rootId = isNumericTaskId(card.id) ? (identity.split(".")[0] ?? identity) : identity;
 		families.set(rootId, [...(families.get(rootId) ?? []), card]);
 	}
 	const blockedPaths = new Set(exceptions.map(({ path }) => path));

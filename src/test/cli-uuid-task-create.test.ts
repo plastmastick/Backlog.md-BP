@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { link, lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { $ } from "bun";
@@ -193,6 +194,73 @@ describe("task create --uuid", () => {
 		).rejects.toThrow("Synthetic preparation failure");
 		for (const { path, original } of records) expect(await readFile(path, "utf8")).toBe(original);
 		expect(await previewProjectPlan(root, plan)).toMatchObject({ fingerprint });
+	});
+
+	it.each(["install", "restore", "original inode"])(
+		"keeps every original in place when hard links for %s are unsupported",
+		async (phase) => {
+			const { plan, records } = await projectPlanFixture();
+			const before = await Promise.all(records.map(({ path }) => lstat(path, { bigint: true })));
+			const { fingerprint } = await previewProjectPlan(root, plan);
+			const realLink = fsPromises.link;
+			const realRename = fsPromises.rename;
+			const renames = spyOn(fsPromises, "rename").mockImplementation(realRename);
+			const links = spyOn(fsPromises, "link").mockImplementation(async (source, target) => {
+				const stats = await lstat(source, { bigint: true });
+				const isOriginal = before.some(({ dev, ino }) => stats.dev === dev && stats.ino === ino);
+				const restoring = String(target).endsWith("-restore");
+				if (phase === "install" || (restoring && (phase === "restore" || isOriginal))) {
+					throw Object.assign(new Error("Synthetic unsupported hard link"), { code: "ENOTSUP" });
+				}
+				await realLink(source, target);
+			});
+			try {
+				await expect(applyProjectPlan(root, plan, fingerprint)).rejects.toThrow("No task files were moved");
+				expect(links).toHaveBeenCalled();
+				expect(renames).not.toHaveBeenCalled();
+			} finally {
+				renames.mockRestore();
+				links.mockRestore();
+			}
+			for (const [index, { path, original }] of records.entries()) {
+				const originalStat = before[index];
+				if (!originalStat) throw new Error("Missing fixture file identity.");
+				expect(await readFile(path, "utf8")).toBe(original);
+				const retained = await lstat(path, { bigint: true });
+				expect([retained.dev, retained.ino, retained.nlink]).toEqual([
+					originalStat.dev,
+					originalStat.ino,
+					originalStat.nlink,
+				]);
+				expect(
+					(await readdir(dirname(path))).some(
+						(name) => name.startsWith(".backlog-link-probe-") || name.startsWith(".board-project-apply-"),
+					),
+				).toBe(false);
+			}
+			expect(await previewProjectPlan(root, plan)).toMatchObject({ fingerprint });
+		},
+	);
+
+	it("reports a supported legacy root without blocking assignment of a neighboring numeric family", async () => {
+		const { records } = await projectPlanFixture();
+		const legacyPath = join(core.filesystem.tasksDir, "task-legacy-3 - Sample.md");
+		const legacy = "---\nid: TASK-LEGACY-3\ntitle: Sample legacy card\nstatus: To Do\n---\n\nSynthetic body.\n";
+		await writeFile(legacyPath, legacy);
+		const report = await run("task", "project-report");
+		expect(report.exitCode, report.stderr.toString()).toBe(0);
+		expect(JSON.parse(report.stdout.toString())).toMatchObject({
+			exceptions: [],
+			families: expect.arrayContaining([expect.objectContaining({ rootId: "TASK-LEGACY-3" })]),
+		});
+		const plan = [{ rootId: "TASK-1", projectKey: "alpha" }];
+		const preview = await previewProjectPlan(root, plan);
+		expect(await previewProjectPlan(root, plan)).toEqual(preview);
+		await applyProjectPlan(root, plan, preview.fingerprint);
+		expect(await readFile(legacyPath, "utf8")).toBe(legacy);
+		for (const [index, { path, original, final }] of records.entries()) {
+			expect(await readFile(path, "utf8")).toBe(index < 4 ? final : original);
+		}
 	});
 
 	it("refuses a contended task lock and leaves interrupted migration backups alone", async () => {

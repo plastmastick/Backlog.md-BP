@@ -65,7 +65,7 @@ export function useBoardProjects(): readonly BoardProject[] {
 export function useBoardTaskLabel(task: Pick<Task, "id" | "status" | "projectKey">): string {
 	const projects = useBoardProjects();
 	const code = projects.find(({ key }) => key === task.projectKey)?.code;
-	if (!code || task.status.trim().toLowerCase() === "draft" || !isNumericTaskId(task.id)) return task.id;
+	if (!code || /^draft-/i.test(task.id) || !isNumericTaskId(task.id)) return task.id;
 	return `${code}-${task.id.replace(/^[a-zA-Z]+-/, "")}`;
 }
 

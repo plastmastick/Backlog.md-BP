@@ -1060,7 +1060,7 @@ export class FileSystem {
 				originalContent ??= await Bun.file(loadedFromPath).text();
 				existingTask = parseTask(originalContent);
 			} catch (error) {
-				if (edit || error instanceof TaskDependenciesParseError) throw error;
+				if (edit || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 				existingTask = null;
 			}
 		}
@@ -1087,11 +1087,7 @@ export class FileSystem {
 			statusHistory = appendStageEntry(task.status, existingTask.statusHistory);
 		}
 		const activity =
-			existingTask &&
-			existingTask.status.trim().toLowerCase() !== "draft" &&
-			task.status.trim().toLowerCase() !== "draft"
-				? newTaskActivity(existingTask, task, edit?.functionalSummary)
-				: [];
+			existingTask && draftContent === undefined ? newTaskActivity(existingTask, task, edit?.functionalSummary) : [];
 		if (activity.length && !existingTask?.activityHistory && originalContent) {
 			const raw = parseMarkdown(originalContent).frontmatter.activity_history;
 			if (raw !== undefined && !(Array.isArray(raw) && raw.length === 0)) {
@@ -1100,7 +1096,7 @@ export class FileSystem {
 		}
 		const activityHistory = activity.length ? [...(existingTask?.activityHistory ?? []), ...activity] : undefined;
 		const taskGeneration = await this.taskGenerationForWrite(
-			loadedFromPath,
+			existingTask ? loadedFromPath : undefined,
 			originalContent,
 			existingTask?.taskGeneration,
 		);
@@ -1117,7 +1113,8 @@ export class FileSystem {
 		const content = serializeTask(normalizedTask, originalContent, { previousTask: existingTask ?? undefined });
 		const titleChanged = existingTask && existingTask.title !== task.title;
 		const filepath = loadedFromPath && !titleChanged ? loadedFromPath : namedPath;
-		await this.writeRecordFile(filepath, content, loadedFromPath, { atomic: true });
+		// A caller can supply a path for a new record. Claim it without replacing a file that appears meanwhile.
+		await this.writeRecordFile(filepath, content, existingTask ? loadedFromPath : undefined, { atomic: true });
 		task.taskGeneration = taskGeneration;
 		if (loadedFromPath) task.filePath = filepath;
 		const persistedHistory = statusHistory ?? existingTask?.statusHistory;
@@ -2976,7 +2973,13 @@ ${description || `Milestone: ${title}`}`,
 
 	// Config operations
 	/** Uncached reads see the file on disk and leave the config published by the running Core untouched. */
-	async loadConfig({ useCache = true }: { useCache?: boolean } = {}): Promise<BacklogConfig | null> {
+	async loadConfig({
+		useCache = true,
+		validate,
+	}: {
+		useCache?: boolean;
+		validate?: (config: BacklogConfig, content: string) => boolean;
+	} = {}): Promise<BacklogConfig | null> {
 		// A workspace has a manifest, never a project config. Its records share the normal file operations.
 		if (this.workspaceRecords) return this.workspaceRecords.config;
 		if (useCache && this.cachedConfig !== null) {
@@ -2996,6 +2999,9 @@ ${description || `Milestone: ${title}`}`,
 		// A value Backlog cannot read is reported, not swallowed: callers must not silently
 		// fall back to defaults while the config file says something else.
 		const config = this.parseConfig(content);
+		if (validate && !validate(config, content)) {
+			throw configDocumentSyntaxError(configPath, "the configuration is not ready to be published");
+		}
 		if (this.pinnedBacklogDirectory !== undefined && this.configSource === "root") {
 			const resolution = resolveBacklogDirectoryFromRootConfig(this.projectRoot, config.backlogDirectory);
 			this.assertBacklogDirectoryBinding(resolution.backlogPath ?? join(this.projectRoot, DEFAULT_DIRECTORIES.BACKLOG));
@@ -3007,7 +3013,10 @@ ${description || `Milestone: ${title}`}`,
 		return config;
 	}
 
-	async saveConfig(config: BacklogConfig): Promise<void> {
+	async saveConfig(
+		config: BacklogConfig,
+		expectedBinding?: { configFilePath: string; backlogDir: string },
+	): Promise<void> {
 		const normalizedConfig: BacklogConfig = {
 			...config,
 			...(this.configSource === "root" ? { backlogDirectory: this.resolvedBacklogDirName } : {}),
@@ -3032,6 +3041,30 @@ ${description || `Milestone: ${title}`}`,
 			original = await readFile(configPath, "utf8");
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		if (expectedBinding) {
+			const { configFilePath, backlogDir } = expectedBinding;
+			const current = this.resolveBacklogDirectoryInfo();
+			if (
+				original === undefined ||
+				configPath !== configFilePath ||
+				this.resolvedConfigPath !== configFilePath ||
+				this.resolvedBacklogDir !== backlogDir ||
+				!current.configPath ||
+				!current.backlogPath ||
+				resolve(current.configPath) !== resolve(configFilePath) ||
+				resolve(current.backlogPath) !== resolve(backlogDir)
+			) {
+				throw new BacklogDirectoryChangedError();
+			}
+			if (this.configSource === "root") {
+				// Check the YAML being serialized, not just the current directory resolution on disk.
+				const source = this.parseConfig(original);
+				const binding = resolveBacklogDirectoryFromRootConfig(this.projectRoot, source.backlogDirectory);
+				if (!binding.backlogPath || resolve(binding.backlogPath) !== resolve(backlogDir)) {
+					throw new BacklogDirectoryChangedError();
+				}
+			}
 		}
 		const content = serializeConfig(normalizedConfig, original, configPath);
 		this.assertBacklogDirectoryBinding();

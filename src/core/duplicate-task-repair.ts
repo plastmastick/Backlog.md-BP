@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { type FileHandle, link, lstat, mkdtemp, open, rename, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
@@ -617,6 +618,44 @@ interface PreparedRepairItem {
 	verifySource?: () => Promise<void>;
 }
 
+async function checkRepairLinks(item: PreparedRepairItem): Promise<void> {
+	const name = `.backlog-link-probe-${randomUUID()}`;
+	const backupProbe = join(dirname(item.backupPath), `${name}-backup`);
+	const targetProbe = join(dirname(item.targetPath), `${name}-install`);
+	const sourceProbe = join(dirname(item.sourcePath), `${name}-restore`);
+	const owned: Array<{ path: string; identity: FileOwnershipIdentity }> = [];
+	const issues: string[] = [];
+	try {
+		const replacement = await readFileOwnershipIdentity(item.stagedPath);
+		await link(item.stagedPath, targetProbe);
+		owned.push({ path: targetProbe, identity: replacement });
+		// Link the original inode through the recovery directory, as rollback will do after the move.
+		const original = await readFileOwnershipIdentity(item.sourcePath);
+		await link(item.sourcePath, backupProbe);
+		owned.push({ path: backupProbe, identity: original });
+		if (!isSameOwnedFile(original, await readFileOwnershipIdentity(backupProbe))) {
+			throw new Error("The original task changed during hard link preparation.");
+		}
+		await link(backupProbe, sourceProbe);
+		owned.push({ path: sourceProbe, identity: original });
+	} catch (error) {
+		issues.push(errorMessage(error));
+	}
+	for (const { path, identity } of owned.reverse()) {
+		try {
+			if (isSameOwnedFile(identity, await readFileOwnershipIdentity(path))) await unlink(path);
+			else issues.push("A hard link probe changed unexpectedly and was left in place.");
+		} catch (error) {
+			issues.push(`Could not clean up a hard link probe: ${errorMessage(error)}`);
+		}
+	}
+	if (issues.length > 0) {
+		throw new Error(
+			`Cannot prepare hard links for installation and recovery. No task files were moved: ${issues.join("; ")}`,
+		);
+	}
+}
+
 /** @internal Install a batch with ownership-aware rollback and adjacent recovery backups. */
 export async function runStagedRepairTransaction(
 	rootDir: string,
@@ -647,6 +686,10 @@ export async function runStagedRepairTransaction(
 				await file.close();
 			}
 			stagedIdentities.set(item.stagedPath, await readFileOwnershipIdentity(item.stagedPath));
+		}
+		for (const item of prepared) {
+			await item.verifySource?.();
+			await checkRepairLinks(item);
 		}
 		for (const item of prepared) {
 			await item.verifySource?.();

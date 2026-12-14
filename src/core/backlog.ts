@@ -703,6 +703,7 @@ export class ChangeNotCommittedError extends Error {
 }
 
 export class TaskUpdateNotCommittedError extends ChangeNotCommittedError {
+	lockWarning?: string;
 	constructor(
 		readonly task: Task,
 		cause: unknown,
@@ -2707,7 +2708,7 @@ export class Core {
 		assertTaskRevision(task, input.expectedRevision);
 		if (
 			input.functionalSummary !== undefined &&
-			(task.status.trim().toLowerCase() === "draft" || input.status?.trim().toLowerCase() === "draft")
+			(extractAnyPrefix(task.id) === "draft" || input.status?.trim().toLowerCase() === "draft")
 		) {
 			throw new Error("Functional summaries can only be recorded on an existing non-draft task.");
 		}
@@ -3409,7 +3410,7 @@ export class Core {
 		input: TaskUpdateInput,
 		autoCommit?: boolean,
 		options: TaskReadOptions = {},
-	): Promise<Task> {
+	): Promise<Task & { lockWarning?: string }> {
 		const task = await this.loadTaskForMutation(taskId, options);
 		if (!task) {
 			throw new Error(`Task not found: ${taskId}`);
@@ -3425,25 +3426,49 @@ export class Core {
 		// read-modify-write is protected. Locking only the write would still lose an update
 		// whenever one writer releases before the next acquires: the second would then apply
 		// its changes to a snapshot taken before the first wrote.
-		return await this.fs.withTaskLock(task, async () => {
-			const current = await this.loadTaskForMutation(taskId, options);
-			if (!current) {
-				throw new Error(`Task not found: ${taskId}`);
-			}
+		let releaseError: unknown;
+		let saved = false;
+		let commitError: TaskUpdateNotCommittedError | undefined;
+		const updated = await this.fs.withTaskLock(
+			task,
+			async () => {
+				const current = await this.loadTaskForMutation(taskId, options);
+				if (!current) {
+					throw new Error(`Task not found: ${taskId}`);
+				}
 
-			const summary =
-				input.functionalSummary === undefined ? undefined : normalizeFunctionalSummary(input.functionalSummary);
-			const { mutated } = await this.applyTaskUpdateInput(current, input, async (status) =>
-				this.requireCanonicalStatus(status),
-			);
+				const summary =
+					input.functionalSummary === undefined ? undefined : normalizeFunctionalSummary(input.functionalSummary);
+				const { mutated } = await this.applyTaskUpdateInput(current, input, async (status) =>
+					this.requireCanonicalStatus(status),
+				);
 
-			if (!mutated && summary === undefined) {
+				if (!mutated && summary === undefined) {
+					return current;
+				}
+
+				try {
+					await this.persistTaskUpdate(current, autoCommit, summary);
+				} catch (error) {
+					if (!(error instanceof TaskUpdateNotCommittedError)) throw error;
+					commitError = error;
+				}
+				saved = true;
 				return current;
-			}
-
-			await this.persistTaskUpdate(current, autoCommit, summary);
-			return current;
-		});
+			},
+			(error) => {
+				releaseError = error;
+			},
+		);
+		const lockWarning =
+			releaseError === undefined
+				? undefined
+				: `Task ${updated.id}${saved ? " was saved, but its" : "'s"} edit lock could not be released. Check the task and lock before retrying.`;
+		if (commitError) {
+			commitError.lockWarning = lockWarning;
+			throw commitError;
+		}
+		return lockWarning ? { ...updated, lockWarning } : updated;
 	}
 
 	async updateDraft(task: Task, autoCommit?: boolean): Promise<string> {

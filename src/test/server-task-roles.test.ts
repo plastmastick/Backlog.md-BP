@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { mkdir, readdir, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { $ } from "bun";
@@ -793,6 +794,234 @@ describe("BacklogServer task roles", () => {
 		expect((await filesystem.loadTask(id))?.statusHistory?.map(({ status }) => status)).toEqual([
 			"To Do",
 			"In Progress",
+		]);
+	});
+
+	it("returns the last valid settings if an external edit is invalid, and reads the next valid edit", async () => {
+		const route = "/api/config";
+		const source = await Bun.file(filesystem.configFilePath).text();
+		const before = await request(route);
+		expect(before.status).toBe(200);
+		const config = await before.json();
+		for (const invalid of [
+			'project_name: "Unusable"\nstatuses: [\n',
+			source.replace(/^project_name: .+$/m, 'project_name: ""'),
+			`${source.trimEnd()}\ncheck_active_branches: fals\n`,
+			`${source.trimEnd()}\nactive_branch_days: nope\n`,
+		]) {
+			await Bun.write(filesystem.configFilePath, invalid);
+			const whileInvalid = await request(route);
+			expect(whileInvalid.status).toBe(200);
+			expect(await whileInvalid.json()).toEqual(config);
+			const rejected = await request(route, "PUT", { defaultPort: 7342 });
+			expect(rejected.status).toBe(500);
+			expect(await Bun.file(filesystem.configFilePath).text()).toBe(invalid);
+			const afterRefusedWrite = await request(route);
+			expect(afterRefusedWrite.status).toBe(200);
+			expect(await afterRefusedWrite.json()).toEqual(config);
+		}
+		const replacement = source
+			.replace(/^project_name: .+$/m, 'project_name: "Sample new configuration"')
+			.replace(/^statuses: .+$/m, "statuses: # A valid block sequence\n  - Queued\n  - Complete");
+		await Bun.write(filesystem.configFilePath, replacement);
+		const after = await request(route);
+		expect(after.status).toBe(200);
+		expect(await after.json()).toMatchObject({
+			projectName: "Sample new configuration",
+			statuses: ["Queued", "Complete"],
+		});
+		const patch = await request(route, "PUT", { defaultPort: 7342 });
+		expect(patch.status).toBe(200);
+		expect(await (await request(route)).json()).toMatchObject({
+			projectName: "Sample new configuration",
+			statuses: ["Queued", "Complete"],
+			defaultPort: 7342,
+		});
+	});
+
+	it("refuses a settings write if the configuration path changed and does not reuse the old snapshot", async () => {
+		const route = "/api/config";
+		const project = server.standaloneProject;
+		if (!project) throw new Error("Missing fixture board");
+		const folderConfig = filesystem.configFilePath;
+		const rootConfig = join(root, "backlog.config.yml");
+		const original = await Bun.file(folderConfig).text();
+		expect(await (await request(route)).json()).toMatchObject({ projectName: "Server task roles" });
+		const relocated = 'project_name: "Sample relocated configuration"\nstatuses: [\n';
+		await Bun.write(rootConfig, relocated);
+		expect((await request(route, "PUT", { defaultPort: 7342 })).status).toBe(500);
+		expect(await Bun.file(folderConfig).text()).toBe(original);
+		expect(await Bun.file(rootConfig).text()).toBe(relocated);
+		project.core.filesystem.setConfigLocation("root");
+		const afterSwitch = await request(route);
+		expect(afterSwitch.status).toBe(500);
+		expect(await afterSwitch.json()).not.toHaveProperty("projectName");
+	});
+
+	it.each([false, true])(
+		"refuses a settings write if the root YAML selects a different directory before serialization (restored after read: %s)",
+		async (restoreAfterRead) => {
+			const route = "/api/config";
+			const folderConfig = filesystem.configFilePath;
+			const original = await Bun.file(folderConfig).text();
+			const rootConfig = join(root, "backlog.config.yml");
+			const initial = `${original.trimEnd()}\nbacklog_directory: backlog\n`;
+			await server.stop();
+			await Bun.write(rootConfig, initial);
+			const otherDir = join(root, "other-backlog");
+			await mkdir(otherDir);
+			const otherConfig = join(otherDir, "config.yml");
+			const otherSource = "# Synthetic settings in the new directory\nproject_name: Other project\n";
+			await Bun.write(otherConfig, otherSource);
+			server = new BacklogServer(root);
+			await server.start(0, false);
+			const projectFilesystem = server.standaloneProject?.core.filesystem;
+			if (!projectFilesystem) throw new Error("Missing fixture board");
+			expect(projectFilesystem.configFilePath).toBe(rootConfig);
+			expect((await request(route)).status).toBe(200);
+
+			const replacement = initial.replace("backlog_directory: backlog", "backlog_directory: other-backlog");
+			const realSave = projectFilesystem.saveConfig.bind(projectFilesystem);
+			let readReplacement = false;
+			const save = spyOn(projectFilesystem, "saveConfig").mockImplementationOnce(async (...args) => {
+				// The route has already accepted the old binding, but saveConfig has not read its source YAML.
+				expect(projectFilesystem.resolveBacklogDirectoryInfo().backlogPath).toBe(filesystem.backlogDir);
+				await Bun.write(rootConfig, replacement);
+				if (!restoreAfterRead) return await realSave(...args);
+				const realRead = fsPromises.readFile;
+				const read = spyOn(fsPromises, "readFile").mockImplementation((async (
+					...params: Parameters<typeof realRead>
+				) => {
+					const content = await realRead(...params);
+					if (params[0] === rootConfig && content === replacement) {
+						readReplacement = true;
+						await Bun.write(rootConfig, initial);
+					}
+					return content;
+				}) as typeof realRead);
+				try {
+					return await realSave(...args);
+				} finally {
+					read.mockRestore();
+				}
+			});
+			try {
+				const response = await request(route, "PUT", { defaultPort: 7342 });
+				expect(save).toHaveBeenCalledTimes(1);
+				expect(response.status, await response.clone().text()).toBe(500);
+			} finally {
+				save.mockRestore();
+			}
+			if (restoreAfterRead) expect(readReplacement).toBe(true);
+			expect(await Bun.file(rootConfig).text()).toBe(restoreAfterRead ? initial : replacement);
+			expect(await Bun.file(folderConfig).text()).toBe(original);
+			expect(await readdir(otherDir)).toEqual(["config.yml"]);
+			expect(await Bun.file(otherConfig).text()).toBe(otherSource);
+		},
+	);
+
+	it("retains a numbered Draft as a published task when recording an assignment", async () => {
+		const config = await filesystem.loadConfig();
+		if (!config) throw new Error("Missing fixture settings");
+		await filesystem.saveConfig({
+			...config,
+			statuses: [...config.statuses, "Draft"],
+			boardProjects: [{ key: "sample", name: "Sample project", code: "SMP" }],
+		});
+		const path = join(filesystem.tasksDir, "task-7 - Sample.md");
+		await Bun.write(
+			path,
+			"---\nid: TASK-7\ntitle: Sample\nstatus: Draft\nproject_key: sample\n---\n\nSynthetic body.\n",
+		);
+		const response = await request("/api/tasks/TASK-7", "PUT", { taskAnalyst: "@sample-analyst" });
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			id: "TASK-7",
+			status: "Draft",
+			projectKey: "sample",
+			activityHistory: [{ kind: "assignment", field: "taskAnalyst", from: [], to: ["@sample-analyst"] }],
+		});
+		expect((await filesystem.loadTask("TASK-7"))?.filePath).toBe(path);
+		expect(await filesystem.listDrafts()).toEqual([]);
+		expect((await (await request("/api/task/TASK-7")).json()).capabilities).toMatchObject({
+			canPromote: false,
+			canDemote: true,
+		});
+	});
+
+	it("distinguishes a refused lock from failure to release it after saving one summary", async () => {
+		const created = await request("/api/tasks", "POST", { title: "Sample task" });
+		expect(created.status).toBe(201);
+		const { id } = (await created.json()) as Task;
+		const core = server.standaloneProject?.core;
+		const stored = await filesystem.loadTask(id);
+		if (!core || !stored) throw new Error("Missing fixture task");
+		const route = `/api/tasks/${id}`;
+		const original = await savedMarkdown(id);
+		const edit = { functionalSummary: "Recorded once.", expectedRevision: stored.revision };
+		await filesystem.withTaskLock(stored, async () => {
+			const blocked = await request(route, "PUT", edit);
+			expect(blocked.status).toBe(409);
+			expect(await blocked.json()).not.toHaveProperty("lockWarning");
+		});
+		expect(await savedMarkdown(id)).toBe(original);
+		const marker = join(filesystem.backlogDir, ".locks", `task-${id.toLowerCase()}`, "synthetic-release-refusal");
+		const realSave = core.filesystem.saveTask.bind(core.filesystem);
+		const save = spyOn(core.filesystem, "saveTask").mockImplementation(async (...args) => {
+			const saved = await realSave(...args);
+			await Bun.write(marker, "Keep the lock data.");
+			return saved;
+		});
+		try {
+			const result = await request(route, "PUT", edit);
+			expect(result.status).toBe(200);
+			expect(await result.json()).toMatchObject({
+				id,
+				lockWarning: expect.stringContaining("was saved"),
+				activityHistory: [{ kind: "summary", text: "Recorded once." }],
+			});
+			expect(save).toHaveBeenCalledTimes(1);
+		} finally {
+			save.mockRestore();
+		}
+		expect(await Bun.file(marker).text()).toBe("Keep the lock data.");
+		expect((await filesystem.loadTask(id))?.activityHistory).toEqual([
+			expect.objectContaining({ kind: "summary", text: "Recorded once." }),
+		]);
+	});
+
+	it("prints the CLI lock warning separately from the successful edit", async () => {
+		const created = await request("/api/tasks", "POST", { title: "Sample CLI task" });
+		expect(created.status).toBe(201);
+		const { id } = (await created.json()) as Task;
+		const marker = join(filesystem.backlogDir, ".locks", `task-${id.toLowerCase()}`, "synthetic-release-refusal");
+		const preload = join(root, "simulate-release-refusal.ts");
+		const filesystemModule = new URL("../file-system/operations.ts", import.meta.url).href;
+		await Bun.write(
+			preload,
+			`import { FileSystem } from ${JSON.stringify(filesystemModule)};
+const save = FileSystem.prototype.saveTask;
+FileSystem.prototype.saveTask = async function (...args) {
+	const path = await save.apply(this, args);
+	if (args[0].id === ${JSON.stringify(id)}) await Bun.write(${JSON.stringify(marker)}, "Keep the lock data.");
+	return path;
+};
+`,
+		);
+		// Use the source entry point for the preload double even when other CLI tests use a bundled entry point.
+		const sourceCli = join(import.meta.dir, "..", "cli.ts");
+		const result =
+			await $`bun --preload ${preload} ${sourceCli} task edit ${id} --functional-summary ${"Recorded by CLI."}`
+				.cwd(root)
+				.quiet()
+				.nothrow();
+		expect(result.exitCode, result.stderr.toString()).toBe(0);
+		expect(result.stdout.toString()).toContain(`Updated task ${id}`);
+		expect(result.stderr.toString()).toContain(`Task ${id} was saved, but its edit lock could not be released`);
+		expect(result.stderr.toString()).not.toContain("No changes were applied.");
+		expect(await Bun.file(marker).text()).toBe("Keep the lock data.");
+		expect((await filesystem.loadTask(id))?.activityHistory).toEqual([
+			expect.objectContaining({ kind: "summary", text: "Recorded by CLI." }),
 		]);
 	});
 
