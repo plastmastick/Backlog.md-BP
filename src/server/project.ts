@@ -34,7 +34,7 @@ import type { BrowserLoadingState } from "../utils/browser-loading-state.ts";
 import { isUsableConfig } from "../utils/config-watcher.ts";
 import { isAmbiguousIdError } from "../utils/entity-id.ts";
 import { resolveMilestoneInputForStorage } from "../utils/milestone-storage.ts";
-import { DRAFT_PREFIX, extractAnyPrefix, getTaskPrefixError } from "../utils/prefix-config.ts";
+import { getTaskPrefixError } from "../utils/prefix-config.ts";
 import { formatValidPriorityValues, resolvePriorityValue } from "../utils/priority-config.ts";
 import { calculateStageDurations, type StageDurationSnapshot } from "../utils/stage-durations.ts";
 import { formatValidStatuses, getCanonicalStatuses, getValidStatuses } from "../utils/status.ts";
@@ -51,14 +51,6 @@ import { browserReleaseRoutes } from "./release-routes.ts";
 // Regex pattern to match any prefix (letters followed by dash)
 const PREFIX_PATTERN = /^[a-zA-Z]+-/i;
 const DEFAULT_PREFIX = "task-";
-/**
- * The task routes serve drafts too, so only an explicit DRAFT- id addresses a draft.
- * A prefix-less id such as "2" keeps naming a task, which is what the task store resolves it to.
- */
-function isDraftId(taskId: string): boolean {
-	return extractAnyPrefix(taskId) === DRAFT_PREFIX;
-}
-
 /**
  * Lookups stay local on every surface, but the CLI's hint ends by telling the reader to open
  * 'backlog browser' - nonsensical once the rejected save already happened there. Same fact,
@@ -372,10 +364,11 @@ export class BrowserProject {
 				POST: async (req: Request & { params: { id: string } }) => await this.handlePromoteDraft(req, req.params.id),
 			},
 			"/api/drafts/:id/restore": {
-				POST: async (req: Request & { params: { id: string } }) => await this.handleRestoreTask(req.params.id),
+				POST: async (req: Request & { params: { id: string } }) => await this.handleRestoreTask(req.params.id, true),
 			},
 			"/api/drafts/:id/delete": {
-				POST: async (req: Request & { params: { id: string } }) => await this.handleDeleteTask(req.params.id),
+				POST: async (req: Request & { params: { id: string } }) =>
+					await this.handleDeleteTask(req.params.id, req, true),
 			},
 			"/api/milestones": {
 				GET: async () => await this.handleListMilestones(),
@@ -903,35 +896,19 @@ export class BrowserProject {
 	 */
 	private async resolveDetailTask(taskId: string): Promise<{ task: Task; isDraft: boolean } | Response> {
 		if (!isValidTaskId(taskId)) return Response.json({ error: `Invalid task ID: ${taskId}` }, { status: 400 });
-		if (isDraftId(taskId)) {
-			try {
-				const draft =
-					(await this.core.filesystem.loadDraft(taskId)) ?? (await this.core.filesystem.loadArchivedDraft(taskId));
-				if (draft) return { task: draft, isDraft: true };
-				const config = await this.core.filesystem.loadConfig();
-				if ((config?.prefixes?.task ?? "").trim().toLowerCase() !== "draft") {
-					return Response.json({ error: `Task ${taskId} not found` }, { status: 404 });
-				}
-			} catch (error) {
-				if (isAmbiguousIdError(error)) {
-					return Response.json({ error: error.message }, { status: 409 });
-				}
-				throw error;
-			}
-		}
-		let resolvedTask: Task | null;
 		try {
-			resolvedTask = await this.core.getTask(taskId);
+			return (
+				(await this.core.resolveTaskOrDraft(taskId)) ??
+				Response.json({ error: `Task ${taskId} not found` }, { status: 404 })
+			);
 		} catch (error) {
-			if (!isAmbiguousTaskIdError(error)) throw error;
-			const message = error.candidates.some((candidate) => !isAbsolute(candidate))
-				? `Task ID ${taskId} is ambiguous. Repair duplicate task IDs before opening it.`
-				: error.message;
+			if (!isAmbiguousIdError(error)) throw error;
+			const message =
+				isAmbiguousTaskIdError(error) && error.candidates.some((candidate) => !isAbsolute(candidate))
+					? `Task ID ${taskId} is ambiguous. Repair duplicate task IDs before opening it.`
+					: error.message;
 			return Response.json({ error: message }, { status: 409 });
 		}
-		return resolvedTask
-			? { task: resolvedTask, isDraft: false }
-			: Response.json({ error: `Task ${taskId} not found` }, { status: 404 });
 	}
 
 	/**
@@ -962,7 +939,7 @@ export class BrowserProject {
 
 		try {
 			// editTaskOrDraft keeps a draft a draft, or promotes it when a real status is requested.
-			const updatedTask = isDraftId(taskId)
+			const updatedTask = (await this.core.checkSharedDraft(taskId))
 				? (await this.core.editTaskOrDraft(taskId, updateInput)).task
 				: await this.core.updateTaskFromInput(taskId, updateInput);
 			return Response.json(withTaskRoles(updatedTask));
@@ -1005,7 +982,9 @@ export class BrowserProject {
 
 	private async handleArchiveTask(taskId: string): Promise<Response> {
 		try {
-			const archived = isDraftId(taskId) ? await this.core.archiveDraft(taskId) : await this.core.archiveTask(taskId);
+			const archived = (await this.core.checkSharedDraft(taskId))
+				? await this.core.archiveDraft(taskId)
+				: await this.core.archiveTask(taskId);
 			if (!archived) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
 			}
@@ -1031,9 +1010,12 @@ export class BrowserProject {
 		}
 	}
 
-	private async handleRestoreTask(taskId: string): Promise<Response> {
+	private async handleRestoreTask(taskId: string, draftOnly = false): Promise<Response> {
 		try {
-			const restored = isDraftId(taskId) ? await this.core.restoreDraft(taskId) : await this.core.restoreTask(taskId);
+			const restored =
+				draftOnly || (await this.core.checkSharedDraft(taskId))
+					? await this.core.restoreDraft(taskId)
+					: await this.core.restoreTask(taskId);
 			if (!restored) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
 			}
@@ -1064,9 +1046,9 @@ export class BrowserProject {
 		}
 	}
 
-	private async handleDeleteTask(taskId: string, req?: Request): Promise<Response> {
+	private async handleDeleteTask(taskId: string, req: Request, draftOnly = false): Promise<Response> {
 		try {
-			if (isDraftId(taskId)) {
+			if (draftOnly || (await this.core.checkSharedDraft(taskId))) {
 				const deleted = await this.core.deleteDraft(taskId);
 				if (!deleted) {
 					return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
@@ -1075,7 +1057,7 @@ export class BrowserProject {
 				return Response.json({ success: true, cleanedTaskIds: [] });
 			}
 
-			const force = req ? new URL(req.url).searchParams.get("force") === "true" : false;
+			const force = new URL(req.url).searchParams.get("force") === "true";
 			const { success, cleanedTaskIds } = await this.core.deleteTask(taskId, undefined, { force });
 			if (!success) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
@@ -1109,6 +1091,9 @@ export class BrowserProject {
 
 	private async handleDemoteTask(taskId: string): Promise<Response> {
 		try {
+			if (await this.core.checkSharedDraft(taskId)) {
+				return Response.json({ error: `Task ${taskId} is already a draft` }, { status: 400 });
+			}
 			const { success, cleanedTaskIds } = await this.core.demoteTask(taskId);
 			if (!success) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
@@ -1118,7 +1103,7 @@ export class BrowserProject {
 			return Response.json({ success: true, cleanedTaskIds });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Failed to demote task";
-			const conflict = isAmbiguousTaskIdError(error) || isCreateLockError(error) || isTaskLockError(error);
+			const conflict = isAmbiguousIdError(error) || isCreateLockError(error) || isTaskLockError(error);
 			const knownDemotionState = readMovedState(error, "demotionState");
 			const demotionFailureCause = readMutationDemotionCause(error);
 			if (knownDemotionState) {
@@ -1151,6 +1136,9 @@ export class BrowserProject {
 				return Response.json({ error: "Expected a question number and decision fields." }, { status: 400 });
 			}
 			const { index, ...edits } = input;
+			if (await this.core.checkSharedDraft(taskId)) {
+				return Response.json({ error: "Cannot promote a draft answer" }, { status: 400 });
+			}
 			const decision = await this.core.promoteTaskAnswer(taskId, index, edits);
 			return Response.json(decision);
 		} catch (error) {

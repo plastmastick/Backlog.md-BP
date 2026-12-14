@@ -23,6 +23,7 @@ function draft(id: string, title: string): Task {
 		id,
 		title,
 		status: "Draft",
+		filePath: `backlog/drafts/${id.toLowerCase()} - Sample.md`,
 		assignee: [],
 		labels: [],
 		dependencies: [],
@@ -381,6 +382,7 @@ describe("Task view status field", () => {
 
 		// A draft is promoted with Promote to task on the Drafts page, so its status here is shown, not a second way to promote.
 		expect(container.querySelector("[role='combobox'][aria-label='Task status']")).toBeNull();
+		expect(container.querySelector("#history")).toBeNull();
 		const statusRow = Array.from(container.querySelectorAll("dt")).find((term) => term.textContent === "Status");
 		expect(statusRow?.nextElementSibling?.textContent).toBe("Draft");
 	});

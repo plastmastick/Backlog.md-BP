@@ -82,6 +82,7 @@ import { normalizeJiraSnapshotUpdate } from "../utils/jira-snapshot.ts";
 import { createMilestoneFilterValueResolver } from "../utils/milestone-filter.ts";
 import {
 	buildGlobPattern,
+	DRAFT_PREFIX,
 	extractAnyPrefix,
 	extractIdFromFilename,
 	generateNextId as generateNextPrefixedId,
@@ -166,7 +167,7 @@ import {
 } from "./reorder.ts";
 import { SearchIndex, SearchService } from "./search-service.ts";
 import { TaskIdentityIndex, type TaskIdentityRecord } from "./task-identity-index.ts";
-import { resolveTaskProject, TaskProjectError } from "./task-lifecycle.ts";
+import { isDraftTaskRecord, resolveTaskProject, TaskProjectError } from "./task-lifecycle.ts";
 import {
 	BranchTaskLoader,
 	type BranchTaskStateEntry,
@@ -1686,6 +1687,45 @@ export class Core {
 			: await this.getTask(taskId, options);
 	}
 
+	/** The shared browser address must not choose a store by the spelling of an ID. */
+	async resolveTaskOrDraft(taskId: string): Promise<{ task: Task; isDraft: boolean } | null> {
+		const task = await this.getTask(taskId);
+		const candidateId = extractAnyPrefix(taskId) ? taskId : task?.id;
+		if (candidateId && extractAnyPrefix(candidateId) === DRAFT_PREFIX) {
+			const file = await this.checkSharedDraftFile(candidateId, task);
+			if (file) {
+				const draft = await this.fs.loadDraftFromFile(file.path);
+				if (draft) return { task: file.archived ? { ...draft, source: "archived" } : draft, isDraft: true };
+			}
+		}
+		return task ? { task, isDraft: false } : null;
+	}
+
+	/** A visible task can veto an ambiguous action, but never supplies its write target. */
+	async checkSharedDraft(taskId: string): Promise<boolean> {
+		const prefix = extractAnyPrefix(taskId);
+		if (prefix && prefix !== DRAFT_PREFIX) return false;
+		const draftId = normalizeTaskId(taskId, DRAFT_PREFIX);
+		if (prefix === DRAFT_PREFIX) return (await this.checkSharedDraftFile(draftId)) !== null;
+
+		// A numeric alias can collide, but never addresses a draft on its own.
+		const task = await this.getTask(draftId);
+		if (task) await this.checkSharedDraftFile(draftId, task);
+		return false;
+	}
+
+	private async checkSharedDraftFile(
+		draftId: string,
+		knownTask?: Task | null,
+	): Promise<{ path: string; archived: boolean } | null> {
+		const activePath = await this.fs.resolveDraftFilePath(draftId);
+		const path = activePath ?? (await this.fs.resolveArchivedDraftFilePath(draftId));
+		if (!path) return null;
+		const task = knownTask === undefined ? await this.getTask(draftId) : knownTask;
+		if (task) throw new AmbiguousTaskIdError(draftId, [task.filePath ?? task.id, path]);
+		return { path, archived: activePath === null };
+	}
+
 	/** Canonical working-copy task query shared by non-interactive CLI commands. */
 	async queryWorkingCopyTasks(
 		options: Omit<TaskQueryOptions, "includeCrossBranch" | "refreshCrossBranch"> = {},
@@ -2708,7 +2748,7 @@ export class Core {
 		assertTaskRevision(task, input.expectedRevision);
 		if (
 			input.functionalSummary !== undefined &&
-			(extractAnyPrefix(task.id) === "draft" || input.status?.trim().toLowerCase() === "draft")
+			(isDraftTaskRecord(task) || input.status?.trim().toLowerCase() === "draft")
 		) {
 			throw new Error("Functional summaries can only be recorded on an existing non-draft task.");
 		}
@@ -2751,7 +2791,7 @@ export class Core {
 		}
 		const jira = normalizeJiraSnapshotUpdate(input);
 		if (jira) {
-			if (extractAnyPrefix(task.id)?.toLowerCase() === "draft") {
+			if (isDraftTaskRecord(task)) {
 				throw new Error("Снимок Jira можно изменить только в опубликованной задаче.");
 			}
 			// Clearing also removes opaque legacy YAML values that were not read into the task.

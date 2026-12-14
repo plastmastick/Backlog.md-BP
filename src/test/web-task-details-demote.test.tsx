@@ -179,6 +179,7 @@ describe("Web task demotion from the task page", () => {
 		const container = setupDom();
 		const inapplicable: Array<{ task: Task; isDraftMode?: boolean }> = [
 			{ task: { ...localTask, id: "DRAFT-1", status: "Draft" }, isDraftMode: true },
+			{ task: { ...localTask, id: "DRAFT-419", status: "Draft", filePath: "backlog/drafts/draft-419 - Sample.md" } },
 			{ task: { ...localTask, source: "archived" } },
 			{ task: { ...localTask, source: "local-branch", branch: "tasks/elsewhere" } },
 		];
@@ -194,6 +195,7 @@ describe("Web task demotion from the task page", () => {
 		await renderPage({ ...localTask, id: "DRAFT-419" });
 
 		expect(await findDemoteAction(container)).toBeTruthy();
+		expect(container.querySelector("#history")).not.toBeNull();
 	});
 
 	it("requires confirmation before calling the API", async () => {

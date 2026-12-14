@@ -743,7 +743,7 @@ describe("BacklogServer task SPA fallback", () => {
 		});
 	});
 
-	it("returns the progressed origin/main copy when it has a padded version at the same path", async () => {
+	it("reads the progressed origin/main copy but edits only the local revision at the same path", async () => {
 		await restartWithActiveRemoteCollision(true);
 
 		// most_progressed: origin/main's copy reached Done, so the detail view shows that copy, as the
@@ -755,6 +755,32 @@ describe("BacklogServer task SPA fallback", () => {
 		expect(task.status).toBe("Done");
 		expect(task.source).toBe("remote");
 		expect(task.branch).toBe("main");
+
+		const local = await filesystem.loadTask("BACK-1");
+		if (!local?.filePath || !local.revision) throw new Error("Expected a local task with a revision");
+		const localPath = relative(TEST_DIR, local.filePath).replaceAll("\\", "/");
+		const branchBlob = `origin/main:${localPath}`;
+		const branchBefore = await $`git show ${branchBlob}`.cwd(TEST_DIR).quiet().text();
+		const saved = await request("/api/tasks/BACK-1", {
+			method: "PUT",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ taskAnalyst: "@sample-analyst", expectedRevision: local.revision }),
+		});
+		expect(saved.status, await saved.clone().text()).toBe(200);
+		expect(await saved.json()).toMatchObject({
+			title: local.title,
+			status: local.status,
+			taskAnalyst: "@sample-analyst",
+		});
+		expect(await filesystem.loadTask("BACK-1")).toMatchObject({
+			filePath: local.filePath,
+			status: "In Progress",
+			taskAnalyst: "@sample-analyst",
+		});
+		expect(await $`git status --porcelain -z --untracked-files=all`.cwd(TEST_DIR).quiet().text()).toBe(
+			` M ${localPath}\0`,
+		);
+		expect(await $`git show ${branchBlob}`.cwd(TEST_DIR).quiet().text()).toBe(branchBefore);
 	});
 
 	it("returns the local legacy task when an active branch changes the same task path", async () => {

@@ -271,7 +271,7 @@ export default function TaskDetails({
   const [projectKey, setProjectKey] = useState("");
   const [createWorkOptions, setCreateWorkOptions] = useState<TaskWorkOption[]>([]);
   const workOptions = isCreateMode ? createWorkOptions : task?.workOptions ?? [];
-  const taskIdLabel = useBoardTaskLabel(task ?? { id: "", status: "" });
+  const taskIdLabel = useBoardTaskLabel(task ?? { id: "" }, isOpenDraft);
   const recordIdentity = [task?.id, task?.source, task?.branch, isOpenDraft ? "draft" : "task"].join("\0");
   const recordIdentityRef = useRef(recordIdentity);
   recordIdentityRef.current = recordIdentity;

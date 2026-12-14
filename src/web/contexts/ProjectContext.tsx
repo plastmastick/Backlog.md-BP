@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { isDraftTaskRecord } from "../../core/task-lifecycle";
 import { type BacklogConfig, type BoardProject, EntityType, type Task } from "../../types";
 import { getPrefixForType } from "../../utils/prefix-config";
 import { isNumericTaskId } from "../../utils/task-id";
@@ -62,10 +63,10 @@ export function useBoardProjects(): readonly BoardProject[] {
 		: EMPTY_BOARD_PROJECTS;
 }
 
-export function useBoardTaskLabel(task: Pick<Task, "id" | "status" | "projectKey">): string {
+export function useBoardTaskLabel(task: Pick<Task, "id" | "filePath" | "projectKey">, isDraft?: boolean): string {
 	const projects = useBoardProjects();
 	const code = projects.find(({ key }) => key === task.projectKey)?.code;
-	if (!code || /^draft-/i.test(task.id) || !isNumericTaskId(task.id)) return task.id;
+	if (!code || isDraftTaskRecord(task, isDraft) || !isNumericTaskId(task.id)) return task.id;
 	return `${code}-${task.id.replace(/^[a-zA-Z]+-/, "")}`;
 }
 

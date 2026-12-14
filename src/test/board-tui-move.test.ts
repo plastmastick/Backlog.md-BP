@@ -303,16 +303,15 @@ describe("TUI board multi-select mover", () => {
 			pressKey(screen, "right");
 			pressKey(screen, "enter");
 
-			await retry(async () => {
-				const moved = await core.filesystem.loadTask("TASK-1");
-				if (moved?.status !== "In Progress") throw new Error("set move not persisted yet");
-			}, 6);
-			const companion = await core.filesystem.loadTask("TASK-2");
-			expect(companion?.status).toBe("In Progress");
-			const first = await core.filesystem.loadTask("TASK-1");
-			expect((first?.ordinal ?? 0) < (companion?.ordinal ?? 0)).toBe(true);
-			expect((await core.filesystem.loadTask("TASK-3"))?.status).toBe("To Do");
+			// Closing waits for the entire confirmed batch, not just its first persisted task.
 			await quit();
+			const [first, companion, third] = await Promise.all(
+				["TASK-1", "TASK-2", "TASK-3"].map((id) => core.filesystem.loadTask(id)),
+			);
+			expect(first?.status).toBe("In Progress");
+			expect(companion?.status).toBe("In Progress");
+			expect((first?.ordinal ?? Number.NaN) < (companion?.ordinal ?? Number.NaN)).toBe(true);
+			expect(third?.status).toBe("To Do");
 		});
 	});
 
@@ -549,14 +548,11 @@ describe("TUI board multi-select mover", () => {
 				pressKey(screen, "S-m");
 				pressKey(screen, "escape");
 
-				await retry(async () => {
-					const moved = await core.filesystem.loadTask("TASK-1");
-					if (moved?.status !== "In Progress") throw new Error("set move not persisted yet");
-				}, 6);
+				await quit();
+				expect((await core.filesystem.loadTask("TASK-1"))?.status).toBe("In Progress");
 				expect((await core.filesystem.loadTask("TASK-2"))?.status).toBe("In Progress");
 				expect((await core.filesystem.loadTask("TASK-3"))?.status).toBe("To Do");
 				expect(writes).toBe(1);
-				await quit();
 			});
 		},
 	);

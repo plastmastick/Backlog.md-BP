@@ -920,33 +920,155 @@ describe("BacklogServer task roles", () => {
 		},
 	);
 
-	it("retains a numbered Draft as a published task when recording an assignment", async () => {
-		const config = await filesystem.loadConfig();
-		if (!config) throw new Error("Missing fixture settings");
-		await filesystem.saveConfig({
-			...config,
-			statuses: [...config.statuses, "Draft"],
-			boardProjects: [{ key: "sample", name: "Sample project", code: "SMP" }],
-		});
-		const path = join(filesystem.tasksDir, "task-7 - Sample.md");
-		await Bun.write(
-			path,
-			"---\nid: TASK-7\ntitle: Sample\nstatus: Draft\nproject_key: sample\n---\n\nSynthetic body.\n",
+	it.each(["TASK", "DRAFT"])(
+		"retains a numbered Draft with prefix %s as a published task when recording an assignment",
+		async (prefix) => {
+			const config = await filesystem.loadConfig();
+			if (!config) throw new Error("Missing fixture settings");
+			await server.stop();
+			await filesystem.saveConfig({
+				...config,
+				statuses: [...config.statuses, "Draft"],
+				prefixes: { task: prefix.toLowerCase() },
+				boardProjects: [{ key: "sample", name: "Sample project", code: "SMP" }],
+			});
+			const id = `${prefix}-419`;
+			const path = join(filesystem.tasksDir, `${id.toLowerCase()} - Sample.md`);
+			await Bun.write(
+				path,
+				`---\nid: ${id}\ntitle: Sample\nstatus: Draft\nproject_key: sample\n---\n\nSynthetic body.\n`,
+			);
+			server = new BacklogServer(root);
+			await server.start(0, false);
+			const response = await request(`/api/tasks/${id}`, "PUT", { taskAnalyst: "@sample-analyst" });
+			expect(response.status, await response.clone().text()).toBe(200);
+			expect(await response.json()).toMatchObject({
+				id,
+				status: "Draft",
+				projectKey: "sample",
+				activityHistory: [{ kind: "assignment", field: "taskAnalyst", from: [], to: ["@sample-analyst"] }],
+			});
+			expect((await filesystem.loadTask(id))?.filePath).toBe(path);
+			expect(await filesystem.listDrafts()).toEqual([]);
+			expect((await (await request(`/api/task/${id}`)).json()).capabilities).toMatchObject({
+				canPromote: false,
+				canDemote: true,
+			});
+			if (prefix === "DRAFT") {
+				const demoted = await request(`/api/tasks/${id}/demote`, "POST");
+				expect(demoted.status, await demoted.clone().text()).toBe(200);
+				expect(await filesystem.loadTask(id)).toBeNull();
+				const [draft] = await filesystem.listDrafts();
+				if (!draft) throw new Error("Missing demoted fixture");
+				expect(draft.id).not.toBe(id);
+				const detail = await request(`/api/task/${draft.id}`);
+				expect(detail.status).toBe(200);
+				expect((await detail.json()).capabilities).toMatchObject({ canPromote: true, canDemote: false });
+			}
+		},
+	);
+
+	it.each([false, true])(
+		"refuses shared detail reads and actions for a task/draft ID collision (archived draft: %s)",
+		async (archived) => {
+			const config = await filesystem.loadConfig();
+			if (!config) throw new Error("Missing fixture settings");
+			await server.stop();
+			await filesystem.saveConfig({ ...config, prefixes: { task: "draft" } });
+			const id = "DRAFT-419";
+			const taskPath = join(filesystem.tasksDir, "draft-419 - Sample task.md");
+			const draftPath = join(
+				filesystem.backlogDir,
+				...(archived ? ["archive", "drafts"] : ["drafts"]),
+				"draft-0419 - Sample draft.md",
+			);
+			const task = `---\nid: ${id}\ntitle: Sample task\nstatus: To Do\n---\n\nSynthetic task body.\n`;
+			const draft = "---\nid: DRAFT-0419\ntitle: Sample draft\nstatus: Draft\n---\n\nSynthetic draft body.\n";
+			await Bun.write(taskPath, task);
+			await Bun.write(draftPath, draft);
+			server = new BacklogServer(root);
+			await server.start(0, false);
+
+			for (const [path, method, data] of [
+				[`/api/task/${id}`, "GET"],
+				["/api/task/0419", "GET"],
+				[`/api/tasks/${id}`, "GET"],
+				[`/api/tasks/${id}`, "PUT", { title: "Not written" }],
+				["/api/tasks/0419", "PUT", { title: "Not written" }],
+				[`/api/tasks/${id}`, "PUT", { status: "In Progress" }],
+				[`/api/tasks/${id}/archive`, "POST"],
+				[`/api/tasks/${id}/restore`, "POST"],
+				[`/api/tasks/${id}/delete`, "POST"],
+				[`/api/tasks/${id}/demote`, "POST"],
+				[`/api/tasks/${id}/promote-answer`, "POST", { index: 1 }],
+			] as const) {
+				const response = await request(path, method, data);
+				expect(response.status, `${method} ${path}: ${await response.clone().text()}`).toBe(409);
+				expect(await response.json()).toMatchObject({ error: expect.stringContaining("is ambiguous") });
+				expect(await Bun.file(taskPath).text()).toBe(task);
+				expect(await Bun.file(draftPath).text()).toBe(draft);
+			}
+			if (archived) {
+				// The existing draft-only endpoint still has an unambiguous target.
+				const deleted = await request(`/api/drafts/${id}/delete`, "POST");
+				expect(deleted.status, await deleted.clone().text()).toBe(200);
+				expect(await Bun.file(draftPath).exists()).toBe(false);
+				expect(await Bun.file(taskPath).text()).toBe(task);
+				const detail = await request(`/api/task/${id}`);
+				expect(detail.status).toBe(200);
+				expect(await detail.json()).toMatchObject({
+					title: "Sample task",
+					capabilities: { canDemote: true, canPromote: false },
+				});
+			}
+		},
+	);
+
+	it("refuses a shared edit when a read-only task from another branch shares a draft ID", async () => {
+		const id = "DRAFT-419";
+		const path = join(filesystem.backlogDir, "drafts", "draft-419 - Sample draft.md");
+		const draft = `---\nid: ${id}\ntitle: Sample draft\nstatus: Draft\n---\n\nSynthetic draft body.\n`;
+		await Bun.write(path, draft);
+		const core = server.standaloneProject?.core;
+		if (!core) throw new Error("Missing fixture board");
+		const store = await core.getContentStore();
+		const resolveForRead = store.resolveTaskForRead.bind(store);
+		const branchTask: Task = {
+			id,
+			title: "Sample task on another branch",
+			status: "To Do",
+			assignee: [],
+			labels: [],
+			dependencies: [],
+			createdDate: "2026-01-01",
+			source: "local-branch",
+			branch: "sample-other-branch",
+			filePath: "backlog/tasks/draft-419 - Sample task.md",
+		};
+		const visibility = spyOn(store, "resolveTaskForRead").mockImplementation((key) =>
+			key === id ? { status: "found", task: branchTask } : resolveForRead(key),
 		);
-		const response = await request("/api/tasks/TASK-7", "PUT", { taskAnalyst: "@sample-analyst" });
-		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({
-			id: "TASK-7",
-			status: "Draft",
-			projectKey: "sample",
-			activityHistory: [{ kind: "assignment", field: "taskAnalyst", from: [], to: ["@sample-analyst"] }],
-		});
-		expect((await filesystem.loadTask("TASK-7"))?.filePath).toBe(path);
-		expect(await filesystem.listDrafts()).toEqual([]);
-		expect((await (await request("/api/task/TASK-7")).json()).capabilities).toMatchObject({
-			canPromote: false,
-			canDemote: true,
-		});
+		try {
+			for (const [method, body] of [
+				["GET", undefined],
+				["PUT", { title: "Not written" }],
+			] as const) {
+				const response = await request(`/api/tasks/${id}`, method, body);
+				expect(response.status, await response.clone().text()).toBe(409);
+				expect(await response.json()).toMatchObject({ error: expect.stringContaining("is ambiguous") });
+				expect(await Bun.file(path).text()).toBe(draft);
+			}
+			const promoted = await request(`/api/drafts/${id}/promote`, "POST");
+			expect(promoted.status, await promoted.clone().text()).toBe(200);
+			expect(await Bun.file(path).exists()).toBe(false);
+			const readOnlyEdit = await request(`/api/tasks/${id}`, "PUT", { title: "Still not written" });
+			expect(readOnlyEdit.status).toBe(400);
+			expect(await filesystem.listTasks()).toMatchObject([
+				{ title: "Sample draft", rawContent: "Synthetic draft body." },
+			]);
+		} finally {
+			visibility.mockRestore();
+		}
 	});
 
 	it("distinguishes a refused lock from failure to release it after saving one summary", async () => {
