@@ -3,12 +3,19 @@ import { JSDOM } from "jsdom";
 import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { DuplicateRepairPlan } from "../core/duplicate-task-repair.ts";
-import type { SearchResult, Task } from "../types/index.ts";
+import type { BoardProject, SearchResult, Task } from "../types/index.ts";
 import { buildDependencyGraph } from "../utils/dependency-graph.ts";
 import { isValidTaskId, resolveTaskById } from "../utils/task-id.ts";
-import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import App from "../web/App.tsx";
+import { WorkspaceProvider } from "../web/contexts/WorkspaceContext.tsx";
 import { findCombobox, readComboboxChoices, setNativeInputValue } from "./react-dom-input.ts";
+
+const TASK_ROLE_FIELDS = [
+	{ field: "taskAuthor", label: "Task author" },
+	{ field: "taskAnalyst", label: "Analyst" },
+	{ field: "taskDeveloper", label: "Developer" },
+	{ field: "taskTester", label: "Tester" },
+] as const;
 
 const tasks: Task[] = [
 	{
@@ -76,6 +83,8 @@ const defaultConfig = {
 let activeRoot: Root | null = null;
 let activeDom: JSDOM | null = null;
 let participantDirectory: string[] | null = [];
+let boardProjects: BoardProject[] | undefined;
+let taskTypeColors: Record<string, string> | undefined;
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -365,6 +374,13 @@ class FakeResizeObserver {
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
 const resolveMockResponse = async (url: URL): Promise<Response> => {
+		const projectBase = "/projects/sample";
+		if (url.pathname.startsWith(`${projectBase}/api/`)) {
+			return resolveMockResponse(new URL(`${url.pathname.slice(projectBase.length)}${url.search}`, url.origin));
+		}
+		if (url.pathname === "/api/participant-roles") {
+			return json([{ login: "@sample-user", role: "QA" }]);
+		}
 		if (url.pathname === "/api/status") {
 			return json({ initialized: true, projectPath: "/tmp/project" });
 		}
@@ -372,7 +388,7 @@ const resolveMockResponse = async (url: URL): Promise<Response> => {
 			return json(["To Do", "In Progress", "Done"]);
 		}
 		if (url.pathname === "/api/config") {
-			return json(defaultConfig);
+			return json({ ...defaultConfig, boardProjects, taskTypeColors });
 		}
 		if (url.pathname === "/api/search") {
 			return json(
@@ -469,19 +485,22 @@ const renderApp = async (
 		beforeInitialStatus?: (container: HTMLElement) => void | Promise<void>;
 		manualDuplicatePlan?: boolean;
 		operationRef?: { current?: FetchOperation };
+		workspace?: boolean;
 	} = {},
 ): Promise<HTMLElement> => {
 	setupDom(path);
 	const requestedUrl = new URL(path, window.location.origin);
 	const pathname = requestedUrl.pathname;
+	const base = pathname.startsWith("/projects/sample/") ? "/projects/sample" : "";
 	const routeMatch = pathname.match(/^\/(?:tasks|board)\/([^/]+)(?:\/[^/]+)?$/);
 	const routeId = routeMatch?.[1]
 		? decodeURIComponent(routeMatch[1])
 		: requestedUrl.searchParams.get("task") || requestedUrl.searchParams.get("highlight")?.trim() || null;
 	const controlledTimer = requestedUrl.searchParams.has("highlight") ? controlTimer(100) : null;
 	const operation = new FetchOperation(`render ${path}`, [
-		expectFetch("initial status", "/api/status"),
-		expectFetch("initial search", "/api/search"),
+		expectFetch("initial status", `${base}/api/status`),
+		expectFetch("initial search", `${base}/api/search`),
+		...(path === "/users" && !options.workspace ? [expectFetch("participant roles", "/api/participant-roles")] : []),
 		...(options.manualDuplicatePlan
 			? [expectFetch("initial duplicate plan", "/api/tasks/duplicates", { manual: true })]
 			: []),
@@ -496,7 +515,7 @@ const renderApp = async (
 	await act(async () => {
 		activeRoot?.render(
 			<StrictMode>
-				<App />
+				{options.workspace ? <WorkspaceProvider projects={[]} selectedId={base ? "sample" : undefined}><App /></WorkspaceProvider> : <App />}
 			</StrictMode>,
 		);
 		await Promise.resolve();
@@ -511,6 +530,7 @@ const renderApp = async (
 		await options.afterInitialStatus(container as HTMLElement);
 	}
 	await act(async () => operation.settle("initial search"));
+	if (path === "/users" && !options.workspace) await act(async () => operation.settle("participant roles"));
 	if (controlledTimer) {
 		await act(async () => controlledTimer.advance());
 		controlledTimer.restore();
@@ -703,6 +723,8 @@ const waitForIndicatorExit = () =>
 
 afterEach(async () => {
 	participantDirectory = [];
+	boardProjects = undefined;
+	taskTypeColors = undefined;
 	const fetchErrors: Error[] = [];
 	controlledTimerCleanup?.();
 	for (const cleanup of historyWaitCleanups) cleanup();
@@ -738,6 +760,121 @@ afterEach(async () => {
 });
 
 describe("task detail routes", () => {
+	it("opens the Users page and shows its navigation link on a standalone live board", async () => {
+		const container = await renderApp("/users");
+		expect(container.querySelector("h1")?.textContent).toBe("Users");
+		expect(container.textContent).toContain("@sample-user");
+		expect(container.querySelector('a[href="/users"]')).not.toBeNull();
+	});
+
+	it.each(["/users", "/projects/sample/users"])("does not mount or link to Users in workspace at %s", async (path) => {
+		const container = await renderApp(path, { workspace: true });
+		expect(window.location.pathname).not.toBe(path);
+		expect(container.querySelector('a[href$="/users"]')).toBeNull();
+		expect(container.textContent).not.toContain("@sample-user");
+	});
+
+	it.each(["/board", "/tasks", "/tasks/BACK-101"])("renders readable type colors in both themes at %s", async (path) => {
+		taskTypeColors = { Bug: "#112433", Feature: "url(sample)", Retired: "#ffffff" };
+		const legacy = tasks[2]!;
+		const uncolored = tasks[3]!;
+		legacy.type = "Retired";
+		uncolored.type = "Feature";
+		try {
+			const container = await renderApp(path);
+			const assertBadges = () => {
+				const scope = path === "/tasks/BACK-101" ? taskPageOf(container)! : container;
+				const chip = scope.querySelector<HTMLElement>('[data-task-type="Bug"]');
+				expect(chip?.style.backgroundColor).toBe("rgb(17, 36, 51)");
+				expect(chip?.style.color).toBe("rgb(255, 255, 255)");
+				if (scope === container) {
+					for (const type of ["Retired", "Feature"]) expect(scope.querySelector(`[data-task-type="${type}"]`)?.getAttribute("style")).toBeNull();
+				}
+			};
+			assertBadges();
+			const switchTheme = container.querySelector<HTMLButtonElement>('button[aria-label="Switch to dark mode"]');
+			if (!switchTheme) throw new Error("Missing theme toggle");
+			await click(switchTheme);
+			expect(document.documentElement.classList.contains("dark")).toBe(true);
+			assertBadges();
+		} finally {
+			delete legacy.type;
+			delete uncolored.type;
+		}
+	});
+
+	it("reloads work options in preview after a revision conflict without retrying the write", async () => {
+		const task: Task = { ...tasks[0]!, id: "BACK-303", title: "Sample options", revision: "options-initial", workOptions: ["llm-dev"] };
+		tasks.push(task);
+		try {
+			const container = await renderApp(`/tasks/${task.id}`);
+			const page = () => taskPageOf(container)!;
+			const choices = () => [...page().querySelectorAll<HTMLInputElement>('fieldset[aria-label="Work options"] input')];
+			const selected = () => choices().map((input) => input.checked);
+			const operation = new FetchOperation("work options conflict", [{ label: "write", match: (url, init) =>
+				url.pathname === `/api/tasks/${task.id}` && init?.method === "PUT", manual: true }]);
+			await click(choices()[0]!);
+			await act(async () => {
+				operation.respond("write", json({ error: "Task changed", code: "TASK_CHANGED" }, 409));
+				await operation.settle("write");
+			});
+			operation.finish();
+			expect(selected()).toEqual([false, true, false]);
+			expect(choices().every((input) => input.matches(":disabled"))).toBe(true);
+			const alert = page().querySelector('[role="alert"]');
+			expect(alert?.textContent).toContain("The card changed before it could be saved");
+			const reload = alert?.querySelector("button");
+			if (!reload) throw new Error("Missing reload action");
+			Object.assign(task, { revision: "options-reloaded", workOptions: ["llm-qa"] });
+			await click(reload, [expectFetch("reload task", `/api/task/${task.id}`)]);
+			expect(selected()).toEqual([false, false, true]);
+			expect(page().querySelector('[role="alert"]')).toBeNull();
+			expect([...page().querySelectorAll("button")].some((button) => button.textContent?.trim() === "Edit")).toBe(true);
+		} finally {
+			tasks.pop();
+		}
+	});
+
+	it("shows only saved work options and leaves the previous selection after a failed write", async () => {
+		const task: Task = { ...tasks[0]!, id: "BACK-303", title: "Sample options", revision: "options-initial", workOptions: ["llm-areview"] };
+		tasks.push(task);
+		try {
+			const container = await renderApp(`/tasks/${task.id}`);
+			const choices = () => Array.from(taskPageOf(container)!.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Work options"] input[type="checkbox"]'));
+			const selected = () => choices().map((input) => input.checked);
+			expect(selected()).toEqual([true, false, false]);
+			const change = async (option: number, workOptions: Task["workOptions"], success: boolean) => {
+				const operation = new FetchOperation("work options update", [{
+					label: "options", match: (url, init) => url.pathname === `/api/tasks/${task.id}` && init?.method === "PUT", manual: true,
+				}]);
+				const before = selected();
+				await click(choices()[option]!);
+				expect(JSON.parse(String(operation.calls[0]?.init?.body))).toEqual({ workOptions, expectedRevision: task.revision });
+				expect(selected()).toEqual(before);
+				await act(async () => {
+					if (success) {
+						Object.assign(task, { workOptions, revision: `${task.revision}-next` });
+						operation.respond("options", json(task));
+					} else {
+						operation.respond("options", Response.json({ error: "Sample write refused" }, { status: 400 }));
+					}
+					await operation.settle("options");
+				});
+				operation.finish();
+			};
+			await change(1, ["llm-areview", "llm-dev"], true);
+			expect(selected()).toEqual([true, true, false]);
+			await change(2, ["llm-areview", "llm-dev", "llm-qa"], false);
+			expect(selected()).toEqual([true, true, false]);
+			expect(taskPageOf(container)?.querySelector('[role="alert"]')?.textContent).toContain("Sample write refused");
+			await change(0, ["llm-dev"], true);
+			await change(1, [], true);
+			expect(selected()).toEqual([false, false, false]);
+		} finally {
+			tasks.pop();
+		}
+	});
+
 	it("validates, saves, displays, and clears a published task's Jira snapshot as a pair", async () => {
 		const task: Task = { ...tasks[0]!, id: "BACK-303", title: "Local title", revision: "jira-initial" };
 		const route = `/tasks/${task.id}`;
@@ -770,25 +907,25 @@ describe("task detail routes", () => {
 			};
 
 			await click(button("Edit"));
-			await setInputValue(input("Ключ Jira"), "DEMO-17");
+			await setInputValue(input("Jira key"), "DEMO-17");
 			await click(button("Save"));
 			expect(page().querySelector('[role="alert"]')?.textContent).toContain("ключ Jira");
-			expect(input("Ключ Jira").value).toBe("DEMO-17");
+			expect(input("Jira key").value).toBe("DEMO-17");
 
-			await setInputValue(input("Название Jira"), "Remote issue");
+			await setInputValue(input("Jira title"), "Remote issue");
 			controlTimer(4000);
 			await save("DEMO-17", "Remote issue", "jira-saved");
-			expect(input("Ключ Jira")).toBeNull();
+			expect(input("Jira key")).toBeNull();
 			expect(page().textContent).toContain("DEMO-17");
 			expect(page().textContent).toContain("Remote issue");
 
 			await pushRoute("/tasks");
 			await pushRoute(route, [expectFetch("reopened task", `/api/task/${task.id}`)]);
 			await click(button("Edit"));
-			expect(input("Ключ Jira").value).toBe("DEMO-17");
-			expect(input("Название Jira").value).toBe("Remote issue");
-			await setInputValue(input("Ключ Jira"), " ");
-			await setInputValue(input("Название Jira"), "");
+			expect(input("Jira key").value).toBe("DEMO-17");
+			expect(input("Jira title").value).toBe("Remote issue");
+			await setInputValue(input("Jira key"), " ");
+			await setInputValue(input("Jira title"), "");
 			await save(null, null, "jira-cleared");
 			expect(page().textContent).not.toContain("DEMO-17");
 			expect(page().textContent).not.toContain("Remote issue");
@@ -806,14 +943,14 @@ describe("task detail routes", () => {
 		try {
 			const container = await renderApp(url);
 			const tester = () => roleChipInput(container, "taskTester");
-			const remove = () => tester().closest("dd")?.querySelector<HTMLButtonElement>('button[aria-label="Очистить роль «Тестировщик»"]') ?? null;
+			const remove = () => tester().closest("dd")?.querySelector<HTMLButtonElement>('button[aria-label="Clear role Tester"]') ?? null;
 			const more = tester().closest("details");
 			if (more) {
 				await click(more.querySelector("summary")!);
 				expect(more.open).toBe(true);
 			}
-			expect(tester().labels?.[0]?.textContent).toBe("Тестировщик");
-			expect(tester().closest("dd")?.textContent).toContain("Не назначен");
+			expect(tester().labels?.[0]?.textContent).toBe("Tester");
+			expect(tester().closest("dd")?.textContent).toContain("Unassigned");
 
 			const assign = new FetchOperation("assign an inline role", [
 				expectRoleWrite("assign", id, "taskTester"),
@@ -853,7 +990,7 @@ describe("task detail routes", () => {
 			Object.assign(task, { taskTester: null, revision: "role-cleared" });
 			await respondToRoleWrite(clear, "clear", { taskTester: null, expectedRevision: "role-replaced" }, json(task));
 			clear.finish();
-			expect(tester().closest("dd")?.textContent).toContain("Не назначен");
+			expect(tester().closest("dd")?.textContent).toContain("Unassigned");
 			expect(remove()).toBeNull();
 		} finally {
 			tasks.pop();
@@ -913,7 +1050,7 @@ describe("task detail routes", () => {
 			conflict.finish();
 			expect(conflictedAuthor.parentElement?.textContent).toBe("Confirmed author");
 			expect(conflictedAuthor.disabled).toBe(true);
-			expect(document.getElementById(conflictedAuthor.getAttribute("aria-describedby")!)?.textContent).toContain("Откройте карточку заново");
+			expect(document.getElementById(conflictedAuthor.getAttribute("aria-describedby")!)?.textContent).toContain("Reopen the card");
 		} finally {
 			tasks.pop();
 		}
@@ -1283,6 +1420,74 @@ describe("task detail routes", () => {
 		);
 	});
 
+	it("makes the canonical ID selectable on a masked task and keeps the address canonical", async () => {
+		boardProjects = [{ key: "alpha", name: "Sample Alpha", code: "ALP" }];
+		const task = tasks[0]!;
+		task.projectKey = "alpha";
+		try {
+			const container = await renderApp(`/tasks/${task.id}`);
+			expect(container.querySelector("nav[aria-label='Breadcrumb']")?.textContent).toContain("ALP-101");
+			const field = container.querySelector<HTMLInputElement>('input[aria-label="Canonical task ID"]')!;
+			expect(field.value).toBe(task.id);
+			await act(async () => field.focus());
+			expect(field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0)).toBe(task.id);
+			expect(window.location.pathname).toContain(task.id);
+			expect(window.location.pathname).not.toContain("ALP-101");
+		} finally {
+			delete task.projectKey;
+		}
+	});
+
+	it("opens the selected task's history from its menu and a direct fragment, newest first", async () => {
+		const task = tasks[0]!;
+		task.statusHistory = [{ status: "To Do", enteredAt: "2026-07-10T09:00:00.000Z", initial: true }];
+		task.activityHistory = [
+			{ kind: "assignment", at: "2026-07-10T10:00:00.000Z", field: "taskAnalyst", from: ["@sample-first"], to: [] },
+			{ kind: "summary", at: "2026-07-10T10:00:00.000Z", text: "Checked the sample." },
+		];
+		try {
+			const container = await renderApp(`/tasks/${task.id}`);
+			const history = container.querySelector<HTMLDetailsElement>("#history");
+			if (!history) throw new Error("Missing task history.");
+			expect(history.open).toBe(false);
+			const menu = container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]');
+			if (!menu) throw new Error("Missing task menu.");
+			await click(menu);
+			const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent?.trim() === "Task history");
+			if (!item) throw new Error("Missing history action.");
+			await click(item);
+			expect(window.location.hash).toBe("#history");
+			expect(history.open).toBe(true);
+			const entries = [...history.querySelectorAll("li p")].map((node) => node.textContent);
+			expect(entries).toEqual(["Functional summary: Checked the sample.", "Analyst: @sample-first → None", "Status: To Do"]);
+			await pushRoute("/tasks/BACK-7#history");
+			assertState(() => container.querySelector<HTMLDetailsElement>("#history")?.open === true &&
+				container.querySelector("#history")?.textContent?.includes("No recorded activity.") === true, "different task's history");
+		} finally {
+			delete task.statusHistory;
+			delete task.activityHistory;
+		}
+	});
+
+	it("asks before discarding a new task with only a selected project", async () => {
+		boardProjects = [{ key: "alpha", name: "Sample Alpha", code: "ALP" }];
+		const container = await renderApp("/tasks");
+		await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "New task")!);
+		const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+		const selector = dialog.querySelector<HTMLSelectElement>('select[aria-label="Board project"]')!;
+		await act(async () => {
+			selector.value = "alpha";
+			selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		let prompts = 0;
+		window.confirm = () => { prompts++; return false; };
+		const close = Array.from(dialog.querySelectorAll("button")).find((button) => button.getAttribute("aria-label") === "Close" || button.textContent?.trim() === "Cancel")!;
+		await click(close);
+		expect(prompts).toBe(1);
+		expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+		expect(selector.value).toBe("alpha");
+	});
+
 	it("creates, edits, and reopens a task with participant roles on the full task page", async () => {
 		participantDirectory = ["@directory-first", "@directory-second"];
 		const container = await renderApp("/tasks");
@@ -1367,7 +1572,7 @@ describe("task detail routes", () => {
 			for (const { field, label } of TASK_ROLE_FIELDS) {
 				const rowLabel = Array.from(page.querySelectorAll("dt")).find((term) => term.textContent === label);
 				expect(rowLabel?.nextElementSibling?.textContent).toContain(roles[field]);
-				expect(rowLabel?.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe(`Очистить роль «${label}»`);
+				expect(rowLabel?.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe(`Clear role ${label}`);
 			}
 
 			await click(findButton(page, "Edit"));

@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useState } from "react";
 import type { DailyActivityPoint } from "../../../core/statistics";
+import { useI18n } from "../../contexts/I18nContext";
 
 export interface ActivityHeatmapProps {
 	days: readonly DailyActivityPoint[];
@@ -7,7 +8,7 @@ export interface ActivityHeatmapProps {
 	moreLabel?: string;
 }
 
-const WEEKDAY_LABELS = ["Mon", "", "Wed", "", "Fri", "", "Sun"] as const;
+const WEEKDAY_LABELS = ["stats.heatmapMon", "", "stats.heatmapWed", "", "stats.heatmapFri", "", "stats.heatmapSun"] as const;
 
 function intensityFill(value: number, maxValue: number): { fill: string; opacity?: number } {
 	if (value <= 0 || maxValue <= 0) return { fill: "var(--color-surface-2)" };
@@ -24,7 +25,8 @@ function isoWeekdayMondayZero(dateKey: string): number {
 	return dow === 0 ? 6 : dow - 1;
 }
 
-export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }: ActivityHeatmapProps) {
+export function ActivityHeatmap({ days, lessLabel, moreLabel }: ActivityHeatmapProps) {
+	const { t } = useI18n();
 	const [activeIndex, setActiveIndex] = useState<number | null>(null);
 	const [showTable, setShowTable] = useState(false);
 	const maxTotal = Math.max(0, ...days.map((d) => d.total));
@@ -91,12 +93,12 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 			<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
 				<span className="font-mono">
 					{inspected
-						? `${inspected.date} · +${inspected.created} / ✓${inspected.completed} / ↻${inspected.updated}${inspected.decisions > 0 ? ` / ★${inspected.decisions} decisions` : ""}`
-						: `${totalEvents}`}
+						? `${inspected.date} · +${inspected.created} / ✓${inspected.completed} / ↻${inspected.updated}${inspected.decisions > 0 ? ` / ★ ${t("stats.heatmapDecisions", { count: inspected.decisions })}` : ""}`
+						: t("stats.heatmapEmpty")}
 				</span>
 				<div className="flex items-center gap-2.5">
 					<span className="inline-flex items-center gap-1 text-[11px] text-ink-3">
-						<span>{lessLabel}</span>
+						<span>{lessLabel ?? t("stats.less")}</span>
 						{[0, 0.25, 0.5, 0.78, 1].map((r) => {
 							const style = intensityFill(r * 10, 10);
 							return (
@@ -108,7 +110,7 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 								/>
 							);
 						})}
-						<span>{moreLabel}</span>
+						<span>{moreLabel ?? t("stats.more")}</span>
 					</span>
 					<button
 						type="button"
@@ -116,7 +118,7 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 						onClick={() => setShowTable((prev) => !prev)}
 						className="cursor-pointer rounded-chip border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-ink-2 hover:bg-hover hover:text-ink focus-ring"
 					>
-						{showTable ? "Hide data" : "Show data"}
+						{t(showTable ? "stats.hideData" : "stats.showData")}
 					</button>
 				</div>
 			</div>
@@ -132,7 +134,7 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 					onKeyDown={handleKeyDown}
 					className="h-auto min-w-[360px] w-full max-w-[560px] rounded-control focus-ring"
 					role="img"
-					aria-label={`Activity heatmap (${totalEvents} events)`}
+					aria-label={t("stats.heatmap", { total: totalEvents })}
 				>
 					{WEEKDAY_LABELS.map((lbl, rIdx) =>
 						lbl ? (
@@ -144,7 +146,7 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 								fontSize="9.5"
 								fontFamily="var(--font-mono)"
 							>
-								{lbl}
+								{t(lbl)}
 							</text>
 						) : null,
 					)}
@@ -156,7 +158,7 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 							<g key={`col-${cIdx}`}>
 								{mLabel && (
 									<text x={x} y={10} fill="var(--color-ink-3)" fontSize="9.5" fontFamily="var(--font-mono)">
-										M{mLabel}
+										{t("stats.heatmapMonth", { month: mLabel })}
 									</text>
 								)}
 								{col.map((entry, rIdx) => {
@@ -181,7 +183,8 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 											onMouseEnter={() => setActiveIndex(index)}
 											onMouseLeave={() => setActiveIndex(null)}
 										>
-											<title>{`${day.date}: ${day.total} (${day.completed} completed, ${day.created} created, ${day.updated} updated, ${day.decisions} decisions)`}</title>
+											<title>{t("stats.heatmapPoint", { date: day.date, total: day.total, completed: day.completed,
+												created: day.created, updated: day.updated, decisions: day.decisions })}</title>
 										</rect>
 									);
 								})}
@@ -196,12 +199,9 @@ export function ActivityHeatmap({ days, lessLabel = "Less", moreLabel = "More" }
 					<table className="w-full text-left font-mono text-xs">
 						<thead className="border-b border-line bg-surface-2 text-ink-2">
 							<tr>
-								<th className="px-2.5 py-1.5 font-medium">Date</th>
-								<th className="px-2.5 py-1.5 font-medium">Created</th>
-								<th className="px-2.5 py-1.5 font-medium">Completed</th>
-								<th className="px-2.5 py-1.5 font-medium">Updated</th>
-								<th className="px-2.5 py-1.5 font-medium">Decisions</th>
-								<th className="px-2.5 py-1.5 font-medium">Total</th>
+								{(["common.date", "stats.created", "stats.completed", "stats.heatmapUpdated", "nav.decisions", "stats.heatmapTotal"] as const).map((key) => (
+									<th key={key} className="px-2.5 py-1.5 font-medium">{t(key)}</th>
+								))}
 							</tr>
 						</thead>
 						<tbody className="divide-y divide-line-soft">

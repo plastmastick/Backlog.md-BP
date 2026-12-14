@@ -3,7 +3,7 @@ import { useHref, useLinkClickHandler, useNavigate } from "react-router-dom";
 import type { Task } from "../../types";
 import { useAddressBarLocation } from "../contexts/AddressBarLocationContext.tsx";
 import { useOverviewTaskProject } from "../contexts/WorkspaceContext";
-import { pageBeneath, readTaskRouteState, taskLinkTarget } from "../lib/task-links.ts";
+import { pageBeneath, readTaskRouteState, type TASK_HISTORY_FRAGMENT, taskLinkTarget } from "../lib/task-links.ts";
 
 type TaskLinkProps = Omit<ComponentProps<"a">, "href"> & {
 	task: Pick<Task, "id" | "title">;
@@ -47,13 +47,13 @@ export function isTaskOpeningClick(event: MouseEvent): boolean {
  * Opens a task where its TaskLink would go. For the mouse shortcuts that are not links themselves, such as a click
  * elsewhere on a row or a card, and for links of older versions that name a task in the query.
  */
-export function useOpenTask(): (task: Pick<Task, "id" | "title">) => void {
+export function useOpenTask(): (task: Pick<Task, "id" | "title">, section?: typeof TASK_HISTORY_FRAGMENT) => void {
 	const location = useAddressBarLocation();
 	const overviewProject = useOverviewTaskProject();
 	const navigate = useNavigate();
 	return useCallback(
-		(task) => {
-			const target = taskLinkTarget(task, location, overviewProject);
+		(task, section) => {
+			const target = taskLinkTarget(task, location, overviewProject, undefined, section);
 			navigate(target.to, { state: target.state, replace: target.replace });
 		},
 		[location, navigate, overviewProject],

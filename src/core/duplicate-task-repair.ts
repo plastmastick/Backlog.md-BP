@@ -1,4 +1,4 @@
-import { link, lstat, mkdtemp, rename, rmdir, unlink } from "node:fs/promises";
+import { type FileHandle, link, lstat, mkdtemp, open, rename, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
 import { type ContentRecordKind, EntityType, type Task } from "../types/index.ts";
@@ -613,13 +613,17 @@ interface PreparedRepairItem {
 	content: string;
 	stagedPath: string;
 	backupPath: string;
+	mode?: number;
+	verifySource?: () => Promise<void>;
 }
 
-async function runStagedRepairTransaction(
+/** @internal Install a batch with ownership-aware rollback and adjacent recovery backups. */
+export async function runStagedRepairTransaction(
 	rootDir: string,
 	prepared: PreparedRepairItem[],
 	verifyAfterInstall: () => Promise<void>,
 	installFileOption?: (stagedPath: string, targetPath: string, index: number) => Promise<void>,
+	writeReplacement?: (file: FileHandle, content: string) => Promise<void>,
 ): Promise<void> {
 	const staged: string[] = [];
 	const stagedIdentities = new Map<string, FileOwnershipIdentity>();
@@ -632,11 +636,20 @@ async function runStagedRepairTransaction(
 		});
 	try {
 		for (const item of prepared) {
-			await Bun.write(item.stagedPath, item.content);
+			const file = await open(item.stagedPath, "wx", item.mode);
+			// After exclusive creation, this path is ours even if preparing its contents fails.
 			staged.push(item.stagedPath);
+			try {
+				if (writeReplacement) await writeReplacement(file, item.content);
+				else await file.writeFile(item.content);
+				if (item.mode !== undefined) await file.sync();
+			} finally {
+				await file.close();
+			}
 			stagedIdentities.set(item.stagedPath, await readFileOwnershipIdentity(item.stagedPath));
 		}
 		for (const item of prepared) {
+			await item.verifySource?.();
 			await rename(item.sourcePath, item.backupPath);
 			backups.push({ sourcePath: item.sourcePath, backupPath: item.backupPath });
 		}

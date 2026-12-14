@@ -73,13 +73,21 @@ export interface TaskStageEntry {
 	initial?: true;
 }
 
+export const TASK_WORK_OPTIONS = ["llm-areview", "llm-dev", "llm-qa"] as const;
+export type TaskWorkOption = (typeof TASK_WORK_OPTIONS)[number];
+
 export interface Task extends TaskRoles {
 	id: string;
+	/** Internal record identity, independent of the reusable task ID. */
+	taskGeneration?: string;
 	title: string;
+	projectKey?: string;
+	workOptions?: TaskWorkOption[];
 	jiraKey?: string | null;
 	jiraTitle?: string | null;
 	status: TaskStatus;
 	statusHistory?: TaskStageEntry[];
+	activityHistory?: TaskActivityEntry[];
 	assignee: string[];
 	reporter?: string;
 	createdDate: string;
@@ -159,6 +167,8 @@ export function isReadOnlyTask(task: Task): boolean {
 
 export interface TaskCreateInput extends TaskRoles {
 	title: string;
+	projectKey?: string;
+	workOptions?: TaskWorkOption[];
 	dueDate?: string;
 	description?: string;
 	status?: TaskStatus;
@@ -183,8 +193,16 @@ export interface TaskCreateInput extends TaskRoles {
 	rawContent?: string;
 }
 
+export type TaskAssignmentField = "assignee" | "taskAuthor" | "taskAnalyst" | "taskDeveloper" | "taskTester";
+export type TaskActivityEntry =
+	| { kind: "assignment"; at: string; field: TaskAssignmentField; from: string[]; to: string[] }
+	| { kind: "summary"; at: string; text: string };
+
 export interface TaskUpdateInput extends TaskRoles, Pick<Task, "jiraKey" | "jiraTitle"> {
+	functionalSummary?: string;
+	workOptions?: TaskWorkOption[];
 	expectedRevision?: string;
+	projectKey?: string;
 	title?: string;
 	dueDate?: string | null;
 	description?: string;
@@ -551,7 +569,17 @@ export interface PrefixConfig {
 
 export type BoardStatusGroup = { title: string; stages: { status: string; title: string }[] };
 
+export interface BoardProject {
+	key: string;
+	name: string;
+	code: string;
+}
+
+export type ParticipantRole = "PO" | "PM" | "Analyst" | "Developer" | "QA";
+
 export interface BacklogConfig {
+	taskTypeColors?: Record<string, string>;
+	participantRoles?: Record<string, ParticipantRole>;
 	projectName: string;
 	/** Assignees applied to new tasks when none are provided. Empty or unset means no default. */
 	defaultAssignee?: string[];
@@ -559,6 +587,7 @@ export interface BacklogConfig {
 	statuses: string[];
 	/** Visual grouping of real project statuses on the live web board. */
 	boardStatusGroups?: BoardStatusGroup[];
+	boardProjects?: BoardProject[];
 	decisionStatuses?: string[];
 	labels: string[];
 	/** Allowed task types. Defaults to DEFAULT_TASK_TYPES when not configured. */

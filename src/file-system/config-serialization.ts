@@ -24,6 +24,9 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 		statuses: config.statuses,
 		// An unreadable manual layout remains in YAML until explicitly replaced, including with [].
 		...(config.boardStatusGroups === undefined ? {} : { board_status_groups: config.boardStatusGroups }),
+		board_projects: config.boardProjects,
+		task_type_colors: Object.keys(config.taskTypeColors ?? {}).length ? config.taskTypeColors : undefined,
+		participant_roles: Object.keys(config.participantRoles ?? {}).length ? config.participantRoles : undefined,
 		decision_statuses: config.decisionStatuses,
 		labels: config.labels,
 		types: config.types?.length ? config.types : undefined,
@@ -57,7 +60,7 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 		const mapping = document.contents;
 		const previous = document.toJS() as Record<string, unknown>;
 		for (const [key, value] of Object.entries(values)) {
-			const flow = key !== "board_status_groups" && Array.isArray(value);
+			const flow = key !== "board_status_groups" && key !== "board_projects" && Array.isArray(value);
 			const pairs = mapping.items.filter((pair) => isScalar(pair.key) && pair.key.value === key);
 			const pair = pairs.at(-1);
 			let hasAlias = false;
@@ -76,7 +79,7 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 			} else if (!pair) {
 				document.set(key, document.createNode(value, { flow }));
 			} else if (hasAlias || !isDeepStrictEqual(previous[key], value)) {
-				if (isScalar(pair.value) && !Array.isArray(value)) {
+				if (isScalar(pair.value) && (value === null || typeof value !== "object")) {
 					pair.value.value = value;
 				} else {
 					const replacement = document.createNode(value, { flow });

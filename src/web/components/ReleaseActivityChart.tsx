@@ -1,5 +1,6 @@
 import type { Release } from "../../types/release";
-import { useReleaseRead } from "../hooks/useReleaseRead";
+import { useI18n } from "../contexts/I18nContext";
+import { releaseErrorMessage, useReleaseRead } from "../hooks/useReleaseRead";
 import { ReleaseReadError } from "./ReleaseForm";
 
 function completedCounts(releases: Release[]) {
@@ -13,10 +14,11 @@ function completedCounts(releases: Release[]) {
 }
 
 function ReleaseBars({ points }: { points: [date: string, count: number][] }) {
+	const { t } = useI18n();
 	const max = points.reduce((largest, [, count]) => Math.max(largest, count), 1);
 	return (
 		<div className="overview-card min-w-0 space-y-2 p-3">
-			<p className="text-xs text-ink-2">Число включений</p>
+			<p className="text-xs text-ink-2">{t("release.activityCount")}</p>
 			<div className="flex items-start gap-2 font-mono text-xs">
 				<div aria-hidden="true" className="flex h-32 shrink-0 flex-col justify-between text-ink-3">
 					<span>{max}</span>
@@ -24,14 +26,14 @@ function ReleaseBars({ points }: { points: [date: string, count: number][] }) {
 				</div>
 				<div
 					role="region"
-					aria-label="Включения по фактическим датам"
+					aria-label={t("release.activityByDate")}
 					tabIndex={0}
 					className="min-w-0 flex-1 overflow-x-auto focus-ring"
 				>
 					<ul className="flex w-max min-w-full">
 						{points.map(([date, count]) => (
 							<li key={date} className="min-w-24 flex-1">
-								<div role="img" aria-label={`${date}: ${count}`}>
+								<div role="img" aria-label={t("release.activityPoint", { date, count })} title={t("release.activityPoint", { date, count })}>
 									<div aria-hidden="true" className="relative h-32 border-x-0 border-y border-line">
 										<div
 											className="absolute bottom-0 left-1/2 w-9 -translate-x-1/2 rounded-t-sm bg-accent-strong"
@@ -53,27 +55,38 @@ function ReleaseBars({ points }: { points: [date: string, count: number][] }) {
 					</ul>
 				</div>
 			</div>
-			<p className="text-center text-xs text-ink-2">Фактическая дата</p>
+			<p className="text-center text-xs text-ink-2">{t("release.actualDate")}</p>
+			<details className="text-xs text-ink-2">
+				<summary className="cursor-pointer rounded-control focus-ring">{t("stats.showData")}</summary>
+				<table aria-label={t("release.activityByDate")} className="mt-2 w-full text-left font-mono">
+					<thead><tr>
+						<th scope="col">{t("release.actualDate")}</th>
+						<th scope="col">{t("release.activityCount")}</th>
+					</tr></thead>
+					<tbody>{points.map(([date, count]) => <tr key={date}><td>{date}</td><td>{count}</td></tr>)}</tbody>
+				</table>
+			</details>
 		</div>
 	);
 }
 
 export function ReleaseActivityChart() {
+	const { t } = useI18n();
 	const { result, retry } = useReleaseRead((api) => api.fetchReleases());
 	const points = result.state === "ready" ? completedCounts(result.value) : [];
 	return (
-		<section aria-label="Задачи в релизах" className="flex min-w-0 flex-col gap-2">
-			<h2 className="section-caption">Задачи в релизах</h2>
+		<section aria-label={t("release.activityTitle")} className="flex min-w-0 flex-col gap-2">
+			<h2 className="section-caption">{t("release.activityTitle")}</h2>
 			{result.state === "loading" && (
 				<p role="status" className="text-ink-3">
-					Загрузка релизов…
+					{t("release.loadingList")}
 				</p>
 			)}
 			{result.state === "error" && (
-				<ReleaseReadError title="Не удалось загрузить данные релизов" message={result.message} retry={retry} />
+				<ReleaseReadError title={t("release.activityFailed")} message={releaseErrorMessage(result.error)} retry={retry} />
 			)}
 			{result.state === "ready" &&
-				(points.length ? <ReleaseBars points={points} /> : <p className="text-ink-3">Завершённых релизов пока нет.</p>)}
+				(points.length ? <ReleaseBars points={points} /> : <p className="text-ink-3">{t("release.activityEmpty")}</p>)}
 		</section>
 	);
 }

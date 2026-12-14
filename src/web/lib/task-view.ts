@@ -13,6 +13,40 @@ export const TASK_LAYOUT_PATHS: Record<TaskLayout, string> = { list: "/tasks", b
 // The Tasks page layout this browser used last: "list" or "board". Without it, the board opens.
 const LAYOUT_STORAGE_KEY = "backlog.tasks.layout";
 const LANE_STORAGE_KEY = "backlog.board.lane";
+const COLUMN_SORT_STORAGE_PREFIX = "backlog.board.column-sort:v1:";
+
+export const COLUMN_SORT_MODES = ["priority", "due-date", "oldest", "newest"] as const;
+export type ColumnSortMode = (typeof COLUMN_SORT_MODES)[number];
+
+export function boardCopyKeyOf(projectPath: string, backlogDirectory?: string | null): string | null {
+	return projectPath && backlogDirectory ? JSON.stringify([projectPath, backlogDirectory]) : null;
+}
+
+export function readColumnSorts(copyKey: string): Map<string, ColumnSortMode> {
+	const sorts = new Map<string, ColumnSortMode>();
+	try {
+		const stored: unknown = JSON.parse(window.localStorage.getItem(COLUMN_SORT_STORAGE_PREFIX + copyKey) ?? "null");
+		if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+			for (const [status, mode] of Object.entries(stored)) {
+				const validMode = COLUMN_SORT_MODES.find((candidate) => candidate === mode);
+				if (validMode) sorts.set(status, validMode);
+			}
+		}
+	} catch {
+		// Invalid or unavailable browser storage does not prevent using the board.
+	}
+	return sorts;
+}
+
+export function rememberColumnSorts(copyKey: string, sorts: ReadonlyMap<string, ColumnSortMode>): void {
+	const key = COLUMN_SORT_STORAGE_PREFIX + copyKey;
+	try {
+		if (sorts.size === 0) window.localStorage.removeItem(key);
+		else window.localStorage.setItem(key, JSON.stringify(Object.fromEntries(sorts)));
+	} catch {
+		// Keep the in-memory choice when the browser refuses persistence.
+	}
+}
 
 /** The layout a path shows, or null outside the Tasks page. A task route keeps the layout it opens over. */
 export function taskLayoutOfPath(pathname: string): TaskLayout | null {

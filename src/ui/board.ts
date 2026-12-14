@@ -1310,6 +1310,10 @@ export async function renderBoardTui(
 						statuses: configuredWorkflowStatuses,
 						types: options?.types,
 						priorities: options?.priorities,
+						loadBoardProjects: async () => {
+							const core = options?.core ?? (options?.createTask ? undefined : await getCore());
+							return (await core?.filesystem.loadConfig({ useCache: false }))?.boardProjects;
+						},
 						persist: async (input) => {
 							if (options?.createTask) return options.createTask(input);
 							const core = await getCore();
@@ -1718,7 +1722,7 @@ export async function renderBoardTui(
 				const core = await getCore();
 				const config = await core.fs.loadConfig();
 
-				const { movedTasks, changedTasks, failures } = await core.moveTasksToStatus({
+				const { movedTasks, changedTasks, failures, commitWarning, lockWarning } = await core.moveTasksToStatus({
 					taskIds,
 					targetStatus,
 					orderedTaskIds,
@@ -1733,10 +1737,10 @@ export async function renderBoardTui(
 				moveOp = null;
 				renderView();
 
-				if (failures.length > 0) {
-					const details = failures.map((failure) => `${failure.taskId}: ${failure.reason}`).join("; ");
-					showTransientFooter(` {red-fg}Could not move ${failures.length} of the selected tasks: ${details}{/}`, 6000);
-				}
+				const warning = [...failures.map(({ taskId, reason }) => `${taskId}: ${reason}`), lockWarning, commitWarning]
+					.filter(Boolean)
+					.join("; ");
+				if (warning) showTransientFooter(` {yellow-fg}${warning}{/}`, 6000);
 			} catch (error) {
 				// On error, cancel the move and restore original positions
 				if (process.env.DEBUG) {
@@ -1798,7 +1802,7 @@ export async function renderBoardTui(
 				const config = await core.fs.loadConfig();
 
 				// Persist the move using core API
-				const { updatedTask, changedTasks } = await core.reorderTask({
+				const { updatedTask, changedTasks, failures, commitWarning, lockWarning } = await core.reorderTask({
 					taskId,
 					targetStatus,
 					orderedTaskIds,
@@ -1815,6 +1819,10 @@ export async function renderBoardTui(
 
 				// Render with updated local state
 				renderView();
+				const warning = [...failures.map(({ taskId, reason }) => `${taskId}: ${reason}`), lockWarning, commitWarning]
+					.filter(Boolean)
+					.join("; ");
+				if (warning) showTransientFooter(` {yellow-fg}${warning}{/}`, 6000);
 			} catch (error) {
 				// On error, cancel the move and restore original position
 				if (process.env.DEBUG) {

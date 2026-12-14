@@ -7,6 +7,7 @@ import { withReadiness } from "../core/task-detail.ts";
 import type { Milestone, Task } from "../types/index.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import TasksPage from "../web/components/TasksPage.tsx";
+import { I18nProvider, useI18n } from "../web/contexts/I18nContext.tsx";
 import { apiClient } from "../web/lib/api.ts";
 import type { TaskLayout } from "../web/lib/task-view.ts";
 import { pinTimeZone } from "./pin-timezone.ts";
@@ -66,6 +67,8 @@ const TASKS: Task[] = [
 ];
 
 interface PageOptions {
+	language?: "en" | "ru";
+	switchLanguage?: boolean;
 	tasks?: Task[];
 	statuses?: string[];
 	priorities?: string[];
@@ -78,6 +81,11 @@ interface PageOptions {
 }
 
 let activeRoot: Root | null = null;
+
+function SetRussian() {
+	const { setPreference } = useI18n();
+	return <button type="button" onClick={() => setPreference("ru")}>Switch to RU</button>;
+}
 
 const renderPage = (path: string, options: PageOptions = {}): HTMLElement => {
 	const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
@@ -119,10 +127,13 @@ const renderTaskRoutes = (options: PageOptions) => {
 	act(() => {
 		activeRoot?.render(
 			<BrowserRouter>
-				<Routes>
-					<Route path="/tasks" element={page("list")} />
-					<Route path="/board" element={page("board")} />
-				</Routes>
+				<I18nProvider initialPreference={options.language ?? "en"}>
+					{options.switchLanguage && <SetRussian />}
+					<Routes>
+						<Route path="/tasks" element={page("list")} />
+						<Route path="/board" element={page("board")} />
+					</Routes>
+				</I18nProvider>
 			</BrowserRouter>,
 		);
 	});
@@ -464,6 +475,51 @@ describe("Tasks page layouts", () => {
 		await click(layoutLink(container, "Board"));
 		expect(container.textContent).toContain("No tasks match these filters");
 		expect(boardTaskIds(container)).toEqual([]);
+	});
+
+	it("translates role filters and their menu actions without changing the query or selected login", async () => {
+		const query = "?search=orchard&taskAuthor=%40ROSTER";
+		const container = renderPage(`/tasks${query}`, {
+			tasks: [createTask({ id: "task-301", title: "Sample orchard", taskAuthor: "@Roster" })],
+			switchLanguage: true,
+		});
+		await click(container.querySelector("button[aria-controls='task-filters']")!);
+		const filters = [
+			["taskAuthor", "Task author", "Автор задачи"], ["taskAnalyst", "Analyst", "Аналитик"],
+			["taskDeveloper", "Developer", "Разработчик"], ["taskTester", "Tester", "Тестировщик"],
+		] as const;
+		const trigger = (role: string) => container.querySelector(`button[aria-controls="task-filters-${role}"]`)!;
+		for (const [role, en] of filters) expect(trigger(role).textContent).toContain(en);
+		await click(trigger("taskAuthor"));
+		const author = document.getElementById("task-filters-taskAuthor")!;
+		expect(author.textContent).toContain("Clear filter");
+		expect(author.querySelector("input")?.checked).toBe(true);
+		await click(trigger("taskAnalyst"));
+		expect(document.getElementById("task-filters-taskAnalyst")?.textContent).toContain("No assignments");
+		const queryBeforeSwitch = window.location.search;
+		expect(search().get("taskAuthor")).toBe("@roster");
+		await click(button(container, "Switch to RU"));
+		for (const [role, , ru] of filters) expect(trigger(role).textContent).toContain(ru);
+		expect(document.getElementById("task-filters-taskAnalyst")?.textContent).toContain("Нет назначений");
+		if (trigger("taskAuthor").getAttribute("aria-expanded") !== "true") await click(trigger("taskAuthor"));
+		expect(author.textContent).toContain("Очистить фильтр");
+		expect(author.querySelector("input")?.checked).toBe(true);
+		expect(trigger("taskAuthor").textContent).toContain("@Roster");
+		expect(window.location.search).toBe(queryBeforeSwitch);
+	});
+
+	it("localizes Ready and the empty state without rewriting the task search", async () => {
+		const container = renderPage("/tasks?search=zzqqxx", { language: "ru" });
+		const ready = button(container, "Готовы к работе");
+		expect(ready.getAttribute("title")).toBe("Показать неначатые задачи, у которых выполнены зависимости");
+		expect(container.textContent).toContain("Нет задач, подходящих под эти фильтры");
+		expect(window.location.search).toBe("?search=zzqqxx");
+		const board = container.querySelector('nav[aria-label="Вид задач"] a[href^="/board"]');
+		expect(board?.textContent?.trim()).toBe("Доска");
+		await click(board!);
+		expect(container.textContent).toContain("Нет задач, подходящих под эти фильтры");
+		expect(window.location.pathname).toBe("/board");
+		expect(window.location.search).toBe("?search=zzqqxx");
 	});
 
 	it("keeps a quick-add draft while a search matches nothing on a flat board", async () => {

@@ -1,9 +1,11 @@
 import { type InputHTMLAttributes, type ReactNode, useEffect, useId, useState } from "react";
-import { isValidPortNumber, isValidProjectName } from "../../core/config-schema";
-import type { BacklogConfig } from "../../types";
+import { BoardProjectFieldError, isValidPortNumber, isValidProjectName, parseBoardProjects } from "../../core/config-schema";
+import type { BacklogConfig, BoardProject } from "../../types";
+import { isTaskTypeColor, taskTypeBadgeStyle } from "../../utils/board-metadata";
+import { getTaskTypeValues } from "../../utils/task-type-config";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
-import { type TranslateFn, useI18n } from "../contexts/I18nContext";
-import { SUPPORTED_LOCALES } from "../i18n";
+import { useI18n } from "../contexts/I18nContext";
+import { SUPPORTED_LOCALES, type TranslationKey } from "../i18n";
 import { APP_PAGES } from "../lib/app-pages";
 import LanguageSwitcher from "./LanguageSwitcher";
 import { PageHeader } from "./PageHeader";
@@ -14,6 +16,13 @@ import { SuccessToast } from "./SuccessToast";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./TaskPageLayout";
 
 const DATE_FORMATS = ["yyyy-mm-dd", "dd/mm/yyyy", "mm/dd/yyyy"];
+const BOARD_PROJECT_FIELDS = [["key", "boardProject.key"], ["name", "boardProject.name"], ["code", "boardProject.code"]] as const;
+const boardProjectFieldId = (index: number, field: keyof BoardProject) => `board-project-${index}-${field}`;
+const typeColorFieldId = (index: number) => `task-type-color-${index}`;
+
+function colorForType(colors: BacklogConfig["taskTypeColors"], type: string): string | undefined {
+	return colors && Object.hasOwn(colors, type) ? colors[type] : undefined;
+}
 
 /** A text or number field of a setting. The form frames every field, as the dialog that creates a task does. */
 const FIELD = "property-field text-ink aria-invalid:border-blocked";
@@ -57,16 +66,39 @@ function taskPrefixOf(config: BacklogConfig): string {
  * The messages Save shows under the fields it refuses, keyed by field ID. They follow the order of the page, so the
  * first key names the first invalid field.
  */
-function validationErrorsOf(config: BacklogConfig, t: TranslateFn): Record<string, string> {
-	const errors: Record<string, string> = {};
-	if (!isValidProjectName(config.projectName)) errors.projectName = t("settings.projectNameRequired");
+type FieldIssue = { key: TranslationKey } | { diagnostic: string };
+
+const boardProjectIssues = {
+	key: { invalid: "boardProject.invalidKey", duplicate: "boardProject.duplicateKey" },
+	name: { invalid: "boardProject.invalidName", duplicate: "boardProject.invalidName" },
+	code: { invalid: "boardProject.invalidCode", duplicate: "boardProject.duplicateCode" },
+} as const;
+
+function validationErrorsOf(config: BacklogConfig): Record<string, FieldIssue> {
+	const errors: Record<string, FieldIssue> = {};
+	if (!isValidProjectName(config.projectName)) errors.projectName = { key: "settings.projectNameRequired" };
 	if (config.defaultPort !== undefined && config.defaultPort !== 0 && !isValidPortNumber(config.defaultPort)) {
-		errors.defaultPort = t("settings.portRangeError");
+		errors.defaultPort = { key: "settings.portRangeError" };
+	}
+	if (config.boardProjects !== undefined) {
+		try {
+			parseBoardProjects(config.boardProjects);
+		} catch (error) {
+			if (error instanceof BoardProjectFieldError) {
+				errors[boardProjectFieldId(error.index, error.field)] = { key: boardProjectIssues[error.field][error.kind] };
+			} else {
+				errors["board-project-add"] = { diagnostic: error instanceof Error ? error.message : String(error) };
+			}
+		}
+	}
+	for (const [index, type] of getTaskTypeValues(config).entries()) {
+		const color = colorForType(config.taskTypeColors, type);
+		if (color !== undefined && !isTaskTypeColor(color)) errors[typeColorFieldId(index)] = { key: "boardMetadata.invalidColor" };
 	}
 	return errors;
 }
 
-const Settings = () => {
+const Settings = ({ onSaved }: { onSaved?: (config: BacklogConfig) => void } = {}) => {
 	const { apiClient, canWrite } = useBrowserAccess();
 	const { t } = useI18n();
 	const [config, setConfig] = useState<BacklogConfig | null>(null);
@@ -76,7 +108,7 @@ const Settings = () => {
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [showSuccess, setShowSuccess] = useState(false);
 	const [statuses, setStatuses] = useState<string[]>([]);
-	const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+	const [validationErrors, setValidationErrors] = useState<Record<string, FieldIssue>>({});
 	// The Definition of Done item that Add item appended: its field takes keyboard focus as it appears.
 	const [addedItemIndex, setAddedItemIndex] = useState<number | null>(null);
 
@@ -118,17 +150,18 @@ const Settings = () => {
 		});
 
 		// Clear validation error for this field
-		if (validationErrors[field]) {
-			setValidationErrors({
-				...validationErrors,
-				[field]: "",
-			});
+		if (field === "boardProjects") {
+			setValidationErrors((errors) => Object.fromEntries(Object.entries(errors).filter(([id]) => !id.startsWith("board-project-"))));
+		} else if (field === "taskTypeColors") {
+			setValidationErrors((errors) => Object.fromEntries(Object.entries(errors).filter(([id]) => !id.startsWith("task-type-color-"))));
+		} else if (validationErrors[field]) {
+			setValidationErrors((errors) => Object.fromEntries(Object.entries(errors).filter(([id]) => id !== field)));
 		}
 	};
 
 	const handleSave = async () => {
-		if (!config) return;
-		const errors = validationErrorsOf(config, t);
+		if (!config || !originalConfig) return;
+		const errors = validationErrorsOf(config);
 		setValidationErrors(errors);
 		const firstInvalidField = Object.keys(errors)[0];
 		if (firstInvalidField) {
@@ -139,10 +172,23 @@ const Settings = () => {
 
 		try {
 			setSaving(true);
+			const payload = configToSave(config);
+			const colors = Object.entries(config.taskTypeColors ?? {});
+			const originalColors = originalConfig.taskTypeColors;
+			if (colors.length === Object.keys(originalColors ?? {}).length &&
+				colors.every(([type, color]) => colorForType(originalColors, type) === color)) {
+				// An untouched map must not overwrite colors saved from another tab.
+				delete payload.taskTypeColors;
+			}
+			if (JSON.stringify(parseBoardProjects(config.boardProjects ?? [])) ===
+				JSON.stringify(parseBoardProjects(originalConfig.boardProjects ?? []))) {
+				delete payload.boardProjects;
+			}
 			// The server decides which of these fields a browser may change and returns what it saved.
-			const savedConfig = await apiClient.updateConfig(configToSave(config));
+			const savedConfig = await apiClient.updateConfig(payload);
 			setConfig(savedConfig);
 			setOriginalConfig(savedConfig);
+			onSaved?.(savedConfig);
 			setShowSuccess(true);
 			setTimeout(() => setShowSuccess(false), 3000);
 			setSaveError(null);
@@ -215,6 +261,7 @@ const Settings = () => {
 	}
 
 	const definitionOfDone = config.definitionOfDone ?? [];
+	const boardProjects = config.boardProjects ?? [];
 	// What is stored: a select keeps offering its stored value, None included, while the setting is edited.
 	const storedConfig = originalConfig ?? config;
 
@@ -246,6 +293,71 @@ const Settings = () => {
 							</PropertySelect>
 						</SettingRow>
 					</SettingRows>
+				</SettingsSection>
+
+				<SettingsSection title={t("boardMetadata.colors")}>
+					<p className="text-sm text-ink-2">{t("boardMetadata.colorHelp")}</p>
+					<SettingRows>
+						{getTaskTypeValues(config).map((type, index) => {
+							const id = typeColorFieldId(index);
+							const color = colorForType(config.taskTypeColors, type) ?? "";
+							const changeColor = (value: string) => {
+								const colors = { ...config.taskTypeColors };
+								if (value) colors[type] = value;
+								else delete colors[type];
+								handleInputChange("taskTypeColors", colors);
+							};
+							return <SettingRow key={type} label={type} labelFor={id}>
+								<div className="flex flex-wrap items-center gap-2">
+									<input id={id} className={`${FIELD} w-28 font-mono`} value={color} placeholder="#RRGGBB" maxLength={7}
+										readOnly={!canWrite} onChange={(event) => changeColor(event.target.value)}
+										aria-invalid={Boolean(validationErrors[id])} aria-describedby={validationErrors[id] ? `${id}-error` : undefined} />
+									<span className="rounded-chip px-2 py-1 text-xs ring-1 ring-line ring-inset" style={taskTypeBadgeStyle(color)}>{type}</span>
+									{canWrite && <button type="button" className={SECONDARY_BUTTON} disabled={!color} onClick={() => changeColor("")}>{t("boardMetadata.resetColor")}</button>}
+								</div>
+								<FieldError id={`${id}-error`} message={validationErrors[id]} />
+							</SettingRow>;
+						})}
+					</SettingRows>
+				</SettingsSection>
+
+				<SettingsSection title={t("boardProject.section")}>
+					{boardProjects.map((project, index) => {
+						const saved = index < (storedConfig.boardProjects?.length ?? 0);
+						return (
+							<div key={index} className="grid items-start gap-2 sm:grid-cols-[1fr_2fr_1fr_auto]">
+								{BOARD_PROJECT_FIELDS.map(([field, label]) => {
+									const id = boardProjectFieldId(index, field);
+									const message = validationErrors[id];
+									return (
+										<div key={field} className="grid min-w-0 gap-1 text-sm">
+											<label htmlFor={id}>{t(label)}</label>
+											<input id={id} name={field} className={FIELD} value={project[field]} readOnly={saved && field !== "name"}
+												aria-invalid={message ? true : undefined} aria-describedby={message ? `${id}-error` : undefined}
+												onChange={(event) => handleInputChange("boardProjects", boardProjects.map((item, row) =>
+													row === index ? { ...item, [field]: event.target.value } : item
+												))} />
+											<FieldError id={`${id}-error`} message={message} />
+										</div>
+									);
+								})}
+								{!saved && (
+									<button type="button" className={`${SECONDARY_BUTTON} sm:mt-6`} aria-label={t("boardProject.removeUnsaved", { index: index + 1 })}
+										onClick={() => {
+											const remaining = boardProjects.filter((_, row) => row !== index);
+											handleInputChange("boardProjects", remaining.length > 0 ? remaining : storedConfig.boardProjects);
+											(document.getElementById(boardProjectFieldId(index - 1, "name")) ?? document.getElementById("board-project-add"))?.focus();
+										}}>
+										{t("boardProject.removeRow")}
+									</button>
+								)}
+							</div>
+						);
+					})}
+					<button id="board-project-add" type="button" className={SECONDARY_BUTTON} onClick={() => handleInputChange("boardProjects", [...boardProjects, { key: "", name: "", code: "" }])}>
+						{t("boardProject.add")}
+					</button>
+					<FieldError id="board-project-add-error" message={validationErrors["board-project-add"]} />
 				</SettingsSection>
 
 				<SettingsSection title={t("settings.workflowSection")}>
@@ -566,11 +678,12 @@ function NumberField(props: Omit<InputHTMLAttributes<HTMLInputElement>, "type" |
 }
 
 /** A field's validation message, under it. The field points to it with aria-describedby. */
-function FieldError({ id, message }: { id: string; message?: string }) {
+function FieldError({ id, message }: { id: string; message?: FieldIssue }) {
+	const { t } = useI18n();
 	if (!message) return null;
 	return (
 		<p id={id} role="alert" className="basis-full text-xs text-blocked">
-			{message}
+			{"key" in message ? t(message.key) : message.diagnostic}
 		</p>
 	);
 }

@@ -19,9 +19,10 @@ import lockfile from "proper-lockfile";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
 import { FileSystem, isCreateLockError } from "../file-system/operations.ts";
 import { parseMarkdown, parseTask } from "../markdown/parser.ts";
-import { EntityType } from "../types/index.ts";
+import { type BoardProject, EntityType } from "../types/index.ts";
 import { extractIdFromFilename, generateNextId } from "../utils/prefix-config.ts";
 import { Core } from "./backlog.ts";
+import { hasProjectApplyRecovery, isProjectApplyRecovery } from "./board-project-report.ts";
 import { assertUuidTaskLayout } from "./uuid-task-queue.ts";
 
 const queue = "backlog/task-uuid";
@@ -105,6 +106,16 @@ function unknown(): never {
 		502,
 		"Push outcome is unknown. Check the saved publication before sending a new batch.",
 	);
+}
+
+function assertUuidProject(catalog: readonly BoardProject[], projectKey: unknown, uuid: string): void {
+	if (catalog.length > 0 && !catalog.some(({ key }) => key === projectKey)) {
+		throw new UuidPublicationError(
+			"uuid_project_invalid",
+			409,
+			`Cannot publish UUID task ${uuid}: its project_key must match a configured board project. The queue is unchanged.`,
+		);
+	}
 }
 
 function absent(error: unknown): boolean {
@@ -265,7 +276,7 @@ function ordinaryCount(changes: Map<string, Change>): number {
 	return count;
 }
 
-function replaceId(text: string, uuid: string, id: string): string {
+export function replaceUuidTaskId(text: string, uuid: string, id: string): string {
 	const front = /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/.exec(text)?.[0];
 	const line = /^(id:[ \t]*)(['"]?)(TASK-[a-f0-9-]+)\2([ \t]*(?:#.*)?)$/m;
 	const match = front?.match(line);
@@ -404,7 +415,7 @@ export class UuidTaskPublisher {
 						task.subtasks?.length
 					)
 						throw new Error("Bad UUID task");
-					replaceId(text, uuid, "TASK-1");
+					replaceUuidTaskId(text, uuid, "TASK-1");
 					return { uuid, task, text, hash: hash(bytes) };
 				} catch {
 					throw new UuidPublicationError(
@@ -709,7 +720,7 @@ export class UuidTaskPublisher {
 	}
 
 	async #publicationConfig(filesystem: FileSystem) {
-		const config = await filesystem.loadConfig();
+		const config = await filesystem.loadConfig({ useCache: false });
 		try {
 			assertUuidTaskLayout(filesystem, config);
 		} catch (error) {
@@ -719,6 +730,31 @@ export class UuidTaskPublisher {
 			badCheckout("UUID publication needs a Git-backed project with check_active_branches: false.");
 		}
 		return config;
+	}
+
+	async #assertRetryProjects(candidate: Candidate): Promise<void> {
+		if (candidate.cards.length === 0) return;
+		const filesystem = this.#core.filesystem;
+		const local = (await this.#publicationConfig(filesystem))?.boardProjects ?? [];
+		const config = await this.#blob(candidate.sha, "backlog/config.yml");
+		if (config === undefined) badCheckout("Cannot read the saved candidate's config. Start a new UUID publication.");
+		const outgoing = filesystem.parseConfig(config).boardProjects ?? [];
+		if (local.length === 0 && outgoing.length === 0) return;
+		const paths = splitPaths(
+			await gitOk(
+				this.#root,
+				["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", candidate.base, candidate.sha, "--", tasks],
+				"verify_batch",
+			),
+		);
+		for (const { id, uuid } of candidate.cards) {
+			const matches = paths.filter((path) => nameId(path) === canonicalId(id));
+			const text = matches.length === 1 && matches[0] ? await this.#blob(candidate.sha, matches[0]) : undefined;
+			if (text === undefined) badCheckout(`Cannot verify UUID task ${uuid} in the saved candidate.`);
+			const key = parseTask(text).projectKey;
+			assertUuidProject(local, key, uuid);
+			assertUuidProject(outgoing, key, uuid);
+		}
 	}
 
 	async #remote(expectedTarget?: string): Promise<Remote> {
@@ -974,6 +1010,17 @@ export class UuidTaskPublisher {
 			attached = true;
 			const filesystem = new FileSystem(workspace);
 			const config = await this.#publicationConfig(filesystem);
+			if (source.length) {
+				const configChange = raw.find(({ path }) => path === "backlog/config.yml");
+				if (configChange && (!configChange.sent || configChange.sent.mode === "120000")) {
+					badCheckout("A UUID batch must keep a regular backlog/config.yml file.");
+				}
+				const catalog = configChange?.sent
+					? filesystem.parseConfig(await gitOk(workspace, ["cat-file", "blob", configChange.sent.oid], "verify_batch"))
+							.boardProjects
+					: config?.boardProjects;
+				for (const { uuid, task } of source) assertUuidProject(catalog ?? [], task.projectKey, uuid);
+			}
 			if (source.length || raw.some(({ path }) => markdownPath(path))) {
 				for (const id of await this.#rawTaskClaims(workspace, await this.#taskPaths(workspace), raw)) occupied.add(id);
 			}
@@ -993,7 +1040,7 @@ export class UuidTaskPublisher {
 				const id = retained.get(card.uuid) ?? generateNextId([...occupied], "task", config?.zeroPaddedIds);
 				occupied.add(canonicalId(id) as string);
 				const path = `${tasks}/${basename(await filesystem.getTaskWritePath({ ...card.task, id }))}`;
-				const content = replaceId(card.text, card.uuid, id);
+				const content = replaceUuidTaskId(card.text, card.uuid, id);
 				await writeFile(join(workspace, path), content, { flag: "wx" });
 				files.set(path, content);
 				cards.push({ uuid: card.uuid, hash: card.hash, id });
@@ -1252,12 +1299,14 @@ export class UuidTaskPublisher {
 				await this.#forget(loc, state);
 				badCheckout("The saved candidate can no longer be sent. Start a new UUID publication.");
 			}
+			await this.#assertNoProjectRecovery(candidate.files?.map(({ path }) => path));
 			await this.#assertFastForward(loc, candidate.base, { snapshot: candidate.files });
 			await this.#assertFastForward(loc, candidate.sha, {
 				selected: new Set(candidate.files?.map(({ path }) => path)),
 			});
 			await this.#assertCandidateIdsFree(candidate);
 			// Once a retry is about to send, losing the process again is an unknown outcome.
+			await this.#assertRetryProjects(candidate);
 			candidate.rejected = false;
 			candidate.retry = false;
 			await this.#save(loc, state);
@@ -1272,6 +1321,19 @@ export class UuidTaskPublisher {
 			}
 			return unknown();
 		});
+	}
+
+	async #assertNoProjectRecovery(paths: Iterable<string> = []): Promise<void> {
+		if (
+			Array.from(paths).some(isProjectApplyRecovery) ||
+			(await hasProjectApplyRecovery(this.#root, [...taskDirs, queue]))
+		) {
+			throw new UuidPublicationError(
+				"uuid_project_apply_recovery",
+				409,
+				"Finish recovery from the interrupted project assignment before publishing. Run task project-report to inspect the local files.",
+			);
+		}
 	}
 
 	async #reject(loc: Location, state: State, candidate: Candidate): Promise<never> {
@@ -1290,8 +1352,12 @@ export class UuidTaskPublisher {
 			if (state.candidate && !state.candidate.rejected)
 				badCheckout("Recover the saved publication before starting another batch.");
 			const head = await this.#assertLocal(loc);
+			const changes = await this.#changes();
+			await this.#assertNoProjectRecovery(changes.keys());
 			const sources = await this.#snapshot(await this.#names());
-			const files = await this.#snapshotFiles(await this.#changes(), head);
+			const catalog = (await this.#publicationConfig(this.#core.filesystem))?.boardProjects ?? [];
+			for (const { uuid, task } of sources) assertUuidProject(catalog, task.projectKey, uuid);
+			const files = await this.#snapshotFiles(changes, head);
 			if (!sources.length && !files.length) {
 				if (state.candidate?.rejected) await this.#forget(loc, state);
 				return this.#result(state);

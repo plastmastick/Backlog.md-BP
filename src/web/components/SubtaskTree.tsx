@@ -2,6 +2,7 @@ import { type MouseEvent, useId } from "react";
 import type { Task } from "../../types";
 import { isTerminalStatus } from "../../utils/terminal-status.ts";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabel } from "../contexts/ProjectContext";
 import { readSubtaskLevel, type SubtaskLevels, subtaskPath, type TaskNesting } from "../lib/task-nesting.ts";
 import { taskLinkLabel } from "../lib/task-links.ts";
 import AcceptanceCriteriaProgress from "./AcceptanceCriteriaProgress";
@@ -95,6 +96,7 @@ interface SubtaskTreeRowProps extends SubtaskTreeLevelProps {
 
 function SubtaskTreeRow({ task, path, rails, ...level }: SubtaskTreeRowProps) {
 	const { t } = useI18n();
+	const taskLabel = useBoardTaskLabel(task);
 	const { nesting, statuses, levels, onOpenTask, variant } = level;
 	const subtasksId = useId();
 	const { progress, isOpen } = readSubtaskLevel(task, path, nesting, levels, statuses);
@@ -122,7 +124,7 @@ function SubtaskTreeRow({ task, path, rails, ...level }: SubtaskTreeRowProps) {
 					<span className="flex h-5 shrink-0 items-center">
 						<StatusMark status={task.status} statuses={statuses} />
 					</span>
-					<span className={`min-w-0 font-mono leading-5 font-medium text-ink-3 wrap-anywhere ${styles.id}`}>{task.id}</span>
+					<span className={`min-w-0 font-mono leading-5 font-medium text-ink-3 wrap-anywhere ${styles.id}`} title={taskLabel === task.id ? undefined : task.id}>{taskLabel}</span>
 					{/* The title keeps 7rem for itself: with less room left beside the ID, the title moves under it, and with
 					    less room beside the title, the marker and the ring wrap under the title. It grows only to its own
 					    width, so the marker stays right after it. */}

@@ -21,6 +21,7 @@ interface TaskPageLayoutProps {
 	presentation?: TaskPresentation;
 	onExpand?: () => void;
 	taskId: string;
+	taskIdLabel?: string;
 	/** What screen readers call the page: the ID and the title once the task is read. */
 	label?: string;
 	/** Closes the task: the close button, and Escape when nothing inside the page used it first. */
@@ -56,6 +57,7 @@ export default function TaskPageLayout({
 	presentation = "page",
 	onExpand,
 	taskId,
+	taskIdLabel = taskId,
 	label,
 	onClose,
 	closeDisabled = false,
@@ -179,7 +181,7 @@ export default function TaskPageLayout({
 								<span>{getEditorToolbarLabels(locale).backTo(previousPanelItem.id)}</span>
 							</Button>
 						)}
-						<TaskBreadcrumb taskId={taskId} fileName={filePath === undefined ? undefined : fileNameOf(filePath)} />
+						<TaskBreadcrumb taskId={taskIdLabel} fileName={filePath === undefined ? undefined : fileNameOf(filePath)} />
 						<div className="ml-auto flex shrink-0 items-center gap-1.5">
 							{!file && actions}
 							{isPanel && onExpand && (

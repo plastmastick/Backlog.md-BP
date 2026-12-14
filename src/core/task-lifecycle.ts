@@ -1,4 +1,5 @@
 import {
+	type BoardProject,
 	type Decision,
 	isWorkingCopyTask,
 	type LinkedDecisionSummary,
@@ -13,6 +14,31 @@ import { decisionIdsEqual } from "../utils/decision-id.ts";
 import { decisionMatchesAnswer } from "../utils/decision-source-question.ts";
 import { normalizeDueDate } from "../utils/due-date.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
+
+export class TaskProjectError extends Error {}
+
+export function resolveTaskProject(
+	catalog: readonly BoardProject[],
+	requestedKey: unknown,
+	options: { parent?: Pick<Task, "id" | "projectKey">; required: boolean },
+): string | undefined {
+	const { parent, required } = options;
+	if (catalog.length > 0 && parent) {
+		const inherited = catalog.find(({ key }) => key === parent.projectKey);
+		if (!inherited) throw new TaskProjectError(`Assign a board project to parent task ${parent.id} first.`);
+		if (requestedKey !== undefined && requestedKey !== inherited.key) {
+			throw new TaskProjectError(`A subtask must use its parent task's board project (${inherited.key}).`);
+		}
+		return inherited.key;
+	}
+	if (requestedKey === undefined) {
+		if (required && catalog.length > 0) throw new TaskProjectError("Choose a board project for this task.");
+		return undefined;
+	}
+	const project = catalog.find(({ key }) => key === requestedKey);
+	if (!project) throw new TaskProjectError("Project key must match a configured board project.");
+	return project.key;
+}
 
 export type TaskReadOnlyReason = "archived" | "cross-branch" | "static-export";
 
@@ -238,6 +264,9 @@ export function normalizeTaskCreatePayload(
 		input: {
 			...readTaskRoleInput(payload),
 			title: payload.title,
+			// Preserve invalid supplied values so Core can reject them rather than infer a project.
+			projectKey: payload.projectKey as TaskCreateInput["projectKey"],
+			workOptions: payload.workOptions as TaskCreateInput["workOptions"],
 			dueDate: dueDate.value ?? undefined,
 			description: readOptionalString(payload, "description"),
 			status: readOptionalString(payload, "status"),
@@ -343,10 +372,19 @@ export function normalizeTaskUpdatePayload(
 	if (!dueDate.ok) return dueDate;
 
 	const updateInput: TaskUpdateInput = {};
+	if ("functionalSummary" in payload) {
+		if (typeof payload.functionalSummary !== "string")
+			return { ok: false, error: "functionalSummary must be a string." };
+		updateInput.functionalSummary = payload.functionalSummary;
+	}
 	// Do not coerce or omit invalid supplied values: Core validates the whole pair.
 	for (const field of ["jiraKey", "jiraTitle"] as const) {
 		if (Object.hasOwn(payload, field)) updateInput[field] = payload[field] as TaskUpdateInput[typeof field];
 	}
+	if (Object.hasOwn(payload, "projectKey"))
+		updateInput.projectKey = payload.projectKey as TaskUpdateInput["projectKey"];
+	if (Object.hasOwn(payload, "workOptions"))
+		updateInput.workOptions = payload.workOptions as TaskUpdateInput["workOptions"];
 	if ("expectedRevision" in payload) {
 		if (typeof payload.expectedRevision !== "string" || !payload.expectedRevision) {
 			return { ok: false, error: "expectedRevision must be a non-empty string." };

@@ -1466,6 +1466,7 @@ export async function viewTaskEnhanced(
 					statuses,
 					types: configuredTaskTypes,
 					priorities: priorityOrder,
+					loadBoardProjects: async () => (await core.filesystem.loadConfig({ useCache: false }))?.boardProjects,
 					persist: async (input) => {
 						const cfg = await core.filesystem.loadConfig();
 						return (await core.createTaskFromInput(input, cfg?.autoCommit ?? false)).task;

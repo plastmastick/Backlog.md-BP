@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import type { BoardStatusGroup, Milestone, Task } from "../types/index.ts";
+import type { BoardProject, BoardStatusGroup, Milestone, Task } from "../types/index.ts";
 import Board from "../web/components/Board.tsx";
+import { ProjectProvider } from "../web/contexts/ProjectContext.tsx";
+import { boardCopyKeyOf, readColumnSorts } from "../web/lib/task-view.ts";
 import { apiClient, type MoveTasksPayload } from "../web/lib/api.ts";
 import { createUnfilteredNesting } from "../web/lib/task-nesting.ts";
 import { selectComboboxOption, setNativeInputValue } from "./react-dom-input.ts";
@@ -45,7 +47,10 @@ const setupDom = () => {
 	Object.assign(dom.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
 };
 
-type BoardTestOptions = Partial<Omit<ComponentProps<typeof Board>, "onOpenTask" | "nesting">>;
+type BoardTestOptions = Partial<Omit<ComponentProps<typeof Board>, "onOpenTask" | "nesting">> & {
+	boardProjects?: BoardProject[];
+	boardCopyKey?: string | null;
+};
 
 const renderBoard = (onOpenTask: (task: Task) => void = () => {}, extra: BoardTestOptions = {}): HTMLElement => {
 	setupDom();
@@ -57,10 +62,13 @@ const renderBoard = (onOpenTask: (task: Task) => void = () => {}, extra: BoardTe
 };
 
 /** Render again on the live root, the way the app re-renders when a filter changes. */
-const rerenderBoard = (onOpenTask: (task: Task) => void = () => {}, extra: BoardTestOptions = {}) => {
+const rerenderBoard = (onOpenTask: (task: Task) => void = () => {}, { boardProjects, boardCopyKey, ...extra }: BoardTestOptions = {}) => {
 	act(() => {
 		activeRoot?.render(
 			<MemoryRouter initialEntries={["/board"]}>
+				<ProjectProvider boardCopyKey={boardCopyKey} config={boardProjects ? {
+					projectName: "Sample board", statuses: STATUSES, labels: [], dateFormat: "yyyy-mm-dd", boardProjects,
+				} : null}>
 				<Board
 					onOpenTask={onOpenTask}
 					tasks={extra.tasks ?? TASKS}
@@ -73,6 +81,7 @@ const rerenderBoard = (onOpenTask: (task: Task) => void = () => {}, extra: Board
 					laneMode="none"
 					{...extra}
 				/>
+				</ProjectProvider>
 			</MemoryRouter>,
 		);
 	});
@@ -111,6 +120,41 @@ const findButton = (container: HTMLElement, label: string): HTMLButtonElement =>
 	expect(button).toBeTruthy();
 	return button as HTMLButtonElement;
 };
+
+it("masks only the visible numeric ID and requires a project in column quick-add", async () => {
+	const parent = { ...buildTask("SAMPLE-123", 1000), title: "Parent", projectKey: "alpha" };
+	const child = { ...buildTask("SAMPLE-123.1", 2000), title: "Child", parentTaskId: parent.id, projectKey: "alpha" };
+	const queued = { ...buildTask("TASK-83bd29e6-af80-40ea-bd2b-9f4f4aa0cb4a", 3000), title: "Queued", projectKey: "alpha" };
+	const create = spyOn(apiClient, "createTask").mockResolvedValue(parent);
+	try {
+		const container = renderBoard(() => {}, {
+			tasks: [parent, child, queued],
+			boardProjects: [{ key: "alpha", name: "Sample Alpha", code: "ALP" }],
+			allowQuickCreate: true,
+		});
+		const card = getCard(container, "ALP-123");
+		expect(card.querySelector('[title="SAMPLE-123"]')?.textContent).toBe("ALP-123");
+		expect(card.querySelector("a[href]")?.getAttribute("href")?.toLowerCase()).toContain("sample-123");
+		expect(getCard(container, queued.id)).toBeTruthy();
+		const column = getColumn(container, "To Do");
+		await act(async () => findButton(column, "Add task").click());
+		const composer = column.querySelector("textarea")!;
+		await act(async () => setNativeInputValue(composer, "New synthetic card"));
+		const submit = () => act(async () => composer.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+		await submit();
+		expect(create).not.toHaveBeenCalled();
+		await act(async () => {
+			const select = column.querySelector<HTMLSelectElement>('select[aria-label="Board project"]')!;
+			select.value = "alpha";
+			select.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		await submit();
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "New synthetic card", projectKey: "alpha" }));
+	} finally {
+		create.mockRestore();
+	}
+});
 
 const dispatchDrop = (target: HTMLElement, data: Record<string, string>) => {
 	const event = new window.Event("drop", { bubbles: true, cancelable: true });
@@ -164,6 +208,114 @@ const getColumn = (container: HTMLElement, status: string): HTMLElement => {
 	expect(column).toBeTruthy();
 	return column as HTMLElement;
 };
+
+const cardIds = (column: HTMLElement) => Array.from(column.querySelectorAll('[draggable="true"]'),
+	(card) => card.querySelector('.font-mono')?.textContent);
+
+async function setColumnSort(column: HTMLElement, label: string) {
+	const menu = column.querySelector<HTMLButtonElement>('button[aria-label="Column actions"]');
+	expect(menu).not.toBeNull();
+	await act(async () => menu?.click());
+	await act(async () => findButton(column, label).click());
+}
+
+describe("Local column sorting", () => {
+	const copy = boardCopyKeyOf("sample-copy-a", "backlog")!;
+	const a = { ...buildTask("TASK-1", 2000), priority: "high" };
+	const b = { ...buildTask("TASK-2", 1000), priority: "low" };
+	const c = { ...buildTask("TASK-3", 1000), status: "In Progress", priority: "high" };
+
+	it("does not write or reorder within the status, appends incoming cards in shared order, and permits moving out", async () => {
+		const moved = { ...c, status: "To Do", ordinal: 3000 };
+		const move = spyOn(apiClient, "moveTasks").mockResolvedValue({ success: true, tasks: [moved], changedTasks: [moved], failures: [] });
+		const reorder = spyOn(apiClient, "reorderTask").mockResolvedValue({ success: true, task: { ...a, status: "In Progress" }, changedTasks: [] });
+		const onTasksUpdated = mock((_updated: Task[]) => {});
+		try {
+			const container = renderBoard(() => {}, { tasks: [a, b, c], boardCopyKey: copy, onTasksUpdated });
+			const target = getColumn(container, "To Do");
+			expect(cardIds(target)).toEqual([b.id, a.id]);
+			await setColumnSort(target, "Sort by Priority");
+			expect(cardIds(target)).toEqual([a.id, b.id]);
+			expect(move).not.toHaveBeenCalled();
+			expect(reorder).not.toHaveBeenCalled();
+			await act(async () => dispatchDrop(getCard(target, a.id), { "text/plain": b.id, "text/status": b.status }));
+			expect(move).not.toHaveBeenCalled();
+			expect(reorder).not.toHaveBeenCalled();
+			await act(async () => dispatchDrop(getCard(target, a.id), { "text/plain": c.id, "text/status": c.status }));
+			expect(move).toHaveBeenCalledTimes(1);
+			expect(move).toHaveBeenCalledWith({ taskIds: [c.id], targetStatus: "To Do" });
+			expect(reorder).not.toHaveBeenCalled();
+			expect(onTasksUpdated).toHaveBeenCalledWith([moved], c);
+			rerenderBoard(() => {}, { tasks: [a, b, moved], boardCopyKey: copy });
+			// The tied high-priority cards retain their relative order from the server result.
+			expect(cardIds(target)).toEqual([a.id, c.id, b.id]);
+			await setColumnSort(target, "Manual order");
+			expect(cardIds(target)).toEqual([b.id, a.id, c.id]);
+			expect(move).toHaveBeenCalledTimes(1);
+			expect(reorder).not.toHaveBeenCalled();
+			await setColumnSort(target, "Sort by Priority");
+			await act(async () => dispatchDrop(getColumn(container, "In Progress"), { "text/plain": a.id, "text/status": a.status }));
+			expect(reorder).toHaveBeenCalledWith({ taskId: a.id, targetStatus: "In Progress", orderedTaskIds: [a.id] });
+		} finally {
+			move.mockRestore();
+			reorder.mockRestore();
+		}
+	});
+
+	it("selects a Shift range from the filtered visible order and preserves manual ties", async () => {
+		const high = { ...buildTask("TASK-4", 500), priority: "high" };
+		const filtered = { ...buildTask("TASK-5", 1), priority: "high" };
+		const container = renderBoard(() => {}, { tasks: [a, b, high, filtered], visibleTasks: [a, b, high], boardCopyKey: copy });
+		const target = getColumn(container, "To Do");
+		await setColumnSort(target, "Sort by Priority");
+		expect(cardIds(target)).toEqual([high.id, a.id, b.id]);
+		await clickCard(getCard(target, high.id), { ctrlKey: true });
+		await clickCard(getCard(target, a.id), { shiftKey: true });
+		expect(selectedCardIds(container)).toEqual([high.id, a.id]);
+	});
+
+	it("sorts dates stably, putting tasks without a date last", async () => {
+		const first = { ...a, createdDate: "2026-01-03", dueDate: "2026-02-01" };
+		const tied = { ...b, createdDate: "2026-01-03", dueDate: "2026-02-01" };
+		const older = { ...c, status: "To Do", ordinal: 3000, createdDate: "2026-01-01", dueDate: "2026-02-02" };
+		const missing = { ...buildTask("TASK-4", 500), createdDate: "" };
+		const container = renderBoard(() => {}, { tasks: [first, tied, older, missing], boardCopyKey: copy });
+		const target = getColumn(container, "To Do");
+		await setColumnSort(target, "Sort by Due Date");
+		expect(cardIds(target)).toEqual([tied.id, first.id, older.id, missing.id]);
+		await setColumnSort(target, "Sort by Creation Date (oldest first)");
+		expect(cardIds(target)).toEqual([older.id, tied.id, first.id, missing.id]);
+		await setColumnSort(target, "Sort by Creation Date (newest first)");
+		expect(cardIds(target)).toEqual([tied.id, first.id, older.id, missing.id]);
+		await act(async () => target.querySelector<HTMLButtonElement>('button[aria-label="Column actions"]')?.click());
+		expect(target.querySelector('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe(
+			"Sort by Creation Date (newest first)",
+		);
+	});
+
+	it("restores sorts after a remount and isolates copies and browser storage profiles", async () => {
+		const otherCopy = boardCopyKeyOf("sample-copy-b", "backlog")!;
+		const otherDirectory = boardCopyKeyOf("sample-copy-a", "other-backlog")!;
+		const options = { tasks: [a, b], boardCopyKey: copy };
+		const container = renderBoard(() => {}, options);
+		await setColumnSort(getColumn(container, "To Do"), "Sort by Priority");
+		const profile = window.localStorage;
+		expect(readColumnSorts(copy).get("To Do")).toBe("priority");
+		for (const boardCopyKey of [otherCopy, otherDirectory, copy]) {
+			rerenderBoard(() => {}, { ...options, boardCopyKey });
+			expect(cardIds(getColumn(container, "To Do"))).toEqual(boardCopyKey === copy ? [a.id, b.id] : [b.id, a.id]);
+		}
+		act(() => activeRoot?.unmount());
+		activeRoot = createRoot(container);
+		rerenderBoard(() => {}, options);
+		expect(cardIds(getColumn(container, "To Do"))).toEqual([a.id, b.id]);
+		act(() => activeRoot?.unmount());
+		const freshProfile = renderBoard(() => {}, options);
+		expect(window.localStorage).not.toBe(profile);
+		expect(cardIds(getColumn(freshProfile, "To Do"))).toEqual([b.id, a.id]);
+		expect(readColumnSorts(copy).size).toBe(0);
+	});
+});
 
 /** Milestone view renders one column per status per lane, so the column has to be found inside its lane. */
 const getLaneColumn = (container: HTMLElement, laneLabel: string, status: string): HTMLElement => {
@@ -801,16 +953,17 @@ describe("Web board batch move", () => {
 	});
 
 	it("reports the tasks that failed to move", async () => {
-		const originalMoveTasks = apiClient.moveTasks.bind(apiClient);
-		apiClient.moveTasks = async () => ({
+		const saved = { ...buildTask("TASK-1", 1000), status: "Done" };
+		const move = spyOn(apiClient, "moveTasks").mockResolvedValue({
 			success: false,
-			tasks: [],
-			changedTasks: [],
-			failures: [{ taskId: "TASK-2", reason: "Task TASK-2 not found." }],
+			tasks: [saved],
+			changedTasks: [saved],
+			failures: [{ taskId: "TASK-2", reason: "Not saved: synthetic write refusal." }],
 		});
+		const applied: Task[][] = [];
 
 		try {
-			const container = renderBoard();
+			const container = renderBoard(undefined, { onTasksUpdated: (tasks) => { applied.push(tasks); } });
 			await clickCard(getCard(container, "TASK-1"), { ctrlKey: true });
 			await clickCard(getCard(container, "TASK-2"), { ctrlKey: true });
 
@@ -821,8 +974,52 @@ describe("Web board batch move", () => {
 
 			expect(container.textContent).toContain("TASK-2");
 			expect(container.textContent).toContain("Could not move 1 of 2 tasks");
+			expect(applied).toEqual([[saved]]);
+			expect(move).toHaveBeenCalledTimes(1);
 		} finally {
-			apiClient.moveTasks = originalMoveTasks;
+			move.mockRestore();
+		}
+	});
+
+	it("does not retry a move, reorder, or functional summary when the response is lost", async () => {
+		const fetch = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Synthetic lost response"));
+		try {
+			await expect(apiClient.moveTasks({ taskIds: ["TASK-1"], targetStatus: "Done" })).rejects.toThrow("lost response");
+			await expect(apiClient.reorderTask({ taskId: "TASK-1", targetStatus: "Done", orderedTaskIds: ["TASK-1"] })).rejects.toThrow("lost response");
+			await expect(apiClient.updateTask("TASK-1", { functionalSummary: "Recorded once." })).rejects.toThrow("lost response");
+			expect(fetch).toHaveBeenCalledTimes(3);
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it("separates a neighbor's order write failure from the count of requested moves", async () => {
+		const source = buildTask("TASK-1", 1000);
+		const neighbor = { ...buildTask("TASK-2", 2000), status: "Done", ordinal: undefined };
+		const saved = { ...source, status: "Done", ordinal: 2000 };
+		const move = spyOn(apiClient, "moveTasks").mockResolvedValue({
+			success: false,
+			tasks: [saved],
+			changedTasks: [saved],
+			failures: [{ taskId: neighbor.id, reason: "Synthetic order write refusal." }],
+		});
+		const applied: Task[][] = [];
+		try {
+			const container = renderBoard(undefined, {
+				tasks: [source, neighbor],
+				boardCopyKey: boardCopyKeyOf("sample-neighbor", "backlog"),
+				onTasksUpdated: (tasks) => { applied.push(tasks); },
+			});
+			const target = getColumn(container, "Done");
+			await setColumnSort(target, "Sort by Priority");
+			await act(async () => dispatchDrop(target, { "text/plain": source.id, "text/status": source.status }));
+			expect(container.textContent).not.toContain("Could not move 1 of 1 tasks");
+			expect(container.textContent).toContain("Could not update the order of other cards: TASK-2: Synthetic order write refusal.");
+			expect(applied).toEqual([[saved]]);
+			expect(move).toHaveBeenCalledTimes(1);
+			expect(move).toHaveBeenCalledWith({ taskIds: [source.id], targetStatus: "Done" });
+		} finally {
+			move.mockRestore();
 		}
 	});
 });
@@ -1071,17 +1268,21 @@ describe("Web board status groups", () => {
 	it("uses the child's real status for quick-add and column sorting", async () => {
 		const oldest = { ...tasks[3]!, priority: "low" };
 		const highPriority = { ...buildTask("SAMPLE-7", 2000), status: "Writing", priority: "high" };
+		const checkLow = { ...buildTask("SAMPLE-8", 1000), status: "Review", priority: "low" };
+		const checkHigh = { ...buildTask("SAMPLE-9", 2000), status: "Review", priority: "high" };
+		const boardCopyKey = boardCopyKeyOf("sample-copy", "backlog")!;
 		const create = spyOn(apiClient, "createTask").mockResolvedValue(highPriority);
 		const reorder = spyOn(apiClient, "reorderTask").mockResolvedValue({ success: true, task: highPriority, changedTasks: [] });
 		try {
-			const container = renderBoard(() => {}, { ...board, tasks: [oldest, highPriority] });
+			const container = renderBoard(() => {}, { ...board, tasks: [oldest, highPriority, checkLow, checkHigh], boardCopyKey });
 			openGroup(container, drafting.title);
+			openGroup(container, approval.title);
 			const column = getColumn(container, "First draft");
-			act(() => column.querySelector<HTMLButtonElement>('button[aria-label="Column actions"]')?.click());
-			await act(async () => findButton(column, "Sort by Priority").click());
-			expect(reorder).toHaveBeenCalledWith({
-				taskId: highPriority.id, targetStatus: "Writing", orderedTaskIds: [highPriority.id, oldest.id],
-			});
+			await setColumnSort(column, "Sort by Priority");
+			expect(reorder).not.toHaveBeenCalled();
+			expect(cardIds(column)).toEqual([highPriority.id, oldest.id]);
+			expect(cardIds(getColumn(container, "Peer check"))).toEqual([checkLow.id, checkHigh.id]);
+			expect([...readColumnSorts(boardCopyKey)]).toEqual([["Writing", "priority"]]);
 
 			await act(async () => findButton(column, "Add task").click());
 			const composer = column.querySelector("textarea")!;

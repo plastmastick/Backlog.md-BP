@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { DEFAULT_DIRECTORIES, DEFAULT_FILES } from "../constants/index.ts";
 
@@ -25,16 +25,20 @@ interface BacklogConfigMetadata {
 function directoryExists(path: string): boolean {
 	try {
 		return statSync(path).isDirectory();
-	} catch {
-		return false;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
 function fileExists(path: string): boolean {
 	try {
-		return statSync(path).isFile();
-	} catch {
-		return false;
+		const entry = lstatSync(path);
+		if (!entry.isFile() && !entry.isSymbolicLink()) throw new Error(`Expected a readable config file at ${path}.`);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
@@ -76,12 +80,8 @@ function readRootBacklogConfigMetadata(rootConfigPath: string): BacklogConfigMet
 	if (!fileExists(rootConfigPath)) {
 		return null;
 	}
-	try {
-		const metadata = parseBacklogConfigMetadata(readFileSync(rootConfigPath, "utf8"));
-		return metadata.projectName || metadata.hasSubprojects ? metadata : null;
-	} catch {
-		return null;
-	}
+	const metadata = parseBacklogConfigMetadata(readFileSync(rootConfigPath, "utf8"));
+	return metadata.projectName || metadata.hasSubprojects ? metadata : null;
 }
 
 function resolveFolderConfigPath(backlogPath: string): string | null {

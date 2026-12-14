@@ -327,14 +327,31 @@ export async function mountSettingsTab(ctx: ShellTabContext): Promise<MountedTab
 		syncSummary();
 	};
 
-	const persistConfig = async (next: BacklogConfig, message: string) => {
+	const persistConfig = async (update: (current: BacklogConfig) => BacklogConfig, message: string) => {
 		const idx = settingsList.selected ?? 0;
+		// The snapshot shown in the view may predate a CLI or browser save.
+		const current = await ctx.core.filesystem.loadConfig({ useCache: false });
+		if (!current) throw new Error("Project configuration is missing.");
+		const next = update(current);
 		await ctx.core.filesystem.saveConfig(next);
 		config = (await ctx.core.filesystem.loadConfig()) ?? next;
 		ctx.onConfigChanged?.(config);
 		ctx.onDataChanged?.();
 		rebuildRows(idx);
 		actionBar.showNotice(` ${tuiFg(message, theme.success)}`);
+	};
+
+	const applySetting = (current: BacklogConfig, key: string, value: string) => {
+		const applied = applyCliConfigSet(current, key, value);
+		if (!applied.ok) throw new Error(applied.errorLines[0] ?? "Invalid value.");
+		return applied;
+	};
+
+	const currentDodFor = (current: BacklogConfig, row: Extract<SettingRow, { kind: "dod-item" }>) => {
+		const items = current.definitionOfDone ?? [];
+		if (items[row.index] !== row.text)
+			throw new Error("This Definition of Done item changed. Reopen Settings and try again.");
+		return items;
 	};
 
 	const runModal = async (fn: () => Promise<void>) => {
@@ -404,8 +421,10 @@ export async function mountSettingsTab(ctx: ShellTabContext): Promise<MountedTab
 				confirmLabel: "Add",
 			});
 			if (!item) return;
-			const nextDod = [...(config.definitionOfDone ?? []), item];
-			await persistConfig({ ...config, definitionOfDone: nextDod }, "Added Definition of Done item.");
+			await persistConfig(
+				(current) => ({ ...current, definitionOfDone: [...(current.definitionOfDone ?? []), item] }),
+				"Added Definition of Done item.",
+			);
 		});
 
 	const removeSelectedDodItem = () =>
@@ -418,8 +437,10 @@ export async function mountSettingsTab(ctx: ShellTabContext): Promise<MountedTab
 				message: `Remove "${row.text}" from project defaults?`,
 			});
 			if (!ok) return;
-			const nextDod = (config.definitionOfDone ?? []).filter((_, i) => i !== row.index);
-			await persistConfig({ ...config, definitionOfDone: nextDod }, "Removed Definition of Done item.");
+			await persistConfig(
+				(current) => ({ ...current, definitionOfDone: currentDodFor(current, row).filter((_, i) => i !== row.index) }),
+				"Removed Definition of Done item.",
+			);
 		});
 
 	const editTextSetting = (row: Extract<SettingRow, { kind: "text" }>) =>
@@ -434,18 +455,11 @@ export async function mountSettingsTab(ctx: ShellTabContext): Promise<MountedTab
 				confirmLabel: "Save",
 			});
 			if (nextValue === null) return;
-			const applied = applyCliConfigSet(config, row.key, nextValue);
-			if (!applied.ok) {
-				actionBar.showNotice(` ${tuiFg(applied.errorLines[0] ?? "Invalid value.", theme.danger)}`);
-				return;
+			const { requiresEditorValidation } = applySetting(config, row.key, nextValue);
+			if (requiresEditorValidation && !(await isEditorAvailable(requiresEditorValidation))) {
+				throw new Error(`Editor command not found: ${requiresEditorValidation}`);
 			}
-			if (applied.requiresEditorValidation && !(await isEditorAvailable(applied.requiresEditorValidation))) {
-				actionBar.showNotice(
-					` ${tuiFg(`Editor command not found: ${applied.requiresEditorValidation}`, theme.danger)}`,
-				);
-				return;
-			}
-			await persistConfig(applied.next, `Updated ${row.key}.`);
+			await persistConfig((current) => applySetting(current, row.key, nextValue).next, `Updated ${row.key}.`);
 		});
 
 	const editPickerSetting = (row: Extract<SettingRow, { kind: "picker" }>) =>
@@ -459,24 +473,17 @@ export async function mountSettingsTab(ctx: ShellTabContext): Promise<MountedTab
 				selectedValue: current,
 			});
 			if (chosen === null) return;
-			const applied = applyCliConfigSet(config, row.key, chosen);
-			if (!applied.ok) {
-				actionBar.showNotice(` ${tuiFg(applied.errorLines[0] ?? "Invalid selection.", theme.danger)}`);
-				return;
-			}
-			await persistConfig(applied.next, `Updated ${row.key} to ${chosen}.`);
+			await persistConfig((current) => applySetting(current, row.key, chosen).next, `Updated ${row.key} to ${chosen}.`);
 		});
 
-	const toggleBooleanSetting = async (row: Extract<SettingRow, { kind: "boolean" }>) => {
-		if (modalOpen) return;
-		const nextBool = !readBooleanValue(config, row.key);
-		const applied = applyCliConfigSet(config, row.key, String(nextBool));
-		if (!applied.ok) {
-			actionBar.showNotice(` ${tuiFg(applied.errorLines[0] ?? "Invalid toggle.", theme.danger)}`);
-			return;
-		}
-		await persistConfig(applied.next, `${row.key}: ${nextBool ? "ON" : "OFF"}`);
-	};
+	const toggleBooleanSetting = (row: Extract<SettingRow, { kind: "boolean" }>) =>
+		runModal(async () => {
+			const nextBool = !readBooleanValue(config, row.key);
+			await persistConfig(
+				(current) => applySetting(current, row.key, String(nextBool)).next,
+				`${row.key}: ${nextBool ? "ON" : "OFF"}`,
+			);
+		});
 
 	const editDodItem = (row: Extract<SettingRow, { kind: "dod-item" }>) =>
 		runModal(async () => {
@@ -488,9 +495,13 @@ export async function mountSettingsTab(ctx: ShellTabContext): Promise<MountedTab
 				confirmLabel: "Save",
 			});
 			if (!updated) return;
-			const nextDod = [...(config.definitionOfDone ?? [])];
-			nextDod[row.index] = updated;
-			await persistConfig({ ...config, definitionOfDone: nextDod }, `Updated DoD item #${row.index + 1}.`);
+			await persistConfig(
+				(current) => ({
+					...current,
+					definitionOfDone: currentDodFor(current, row).map((text, i) => (i === row.index ? updated : text)),
+				}),
+				`Updated DoD item #${row.index + 1}.`,
+			);
 		});
 
 	const activateSelectedRow = async () => {

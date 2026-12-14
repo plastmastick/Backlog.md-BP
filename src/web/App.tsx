@@ -11,10 +11,12 @@ import DecisionLog from './components/DecisionLog';
 import { getDecisionStatusValues } from '../utils/decision-status';
 import DraftsList from './components/DraftsList';
 import Settings from './components/Settings';
+import UsersPage from './components/UsersPage';
 import Statistics from './components/Statistics';
 import MilestonesPage from './components/MilestonesPage';
 import { ReleaseCreatePage } from './components/ReleaseForm';
 import { ReleaseDetailPage, ReleasesPage } from './components/ReleasesPage';
+import TrackerPage from './components/TrackerPage';
 import TaskDetails from './components/TaskDetails';
 import TaskPageLayout from './components/TaskPageLayout';
 import { useCloseTaskRoute, useOpenTask } from './components/TaskLink';
@@ -30,7 +32,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { ProjectProvider } from './contexts/ProjectContext';
 import { TaskIdIndexProvider } from './contexts/TaskIdIndexContext';
 import { AddressBarLocationProvider } from './contexts/AddressBarLocationContext';
-import { useProjectReleases } from './contexts/WorkspaceContext';
+import { useStandaloneLiveBoard } from './contexts/WorkspaceContext';
 import {
 	type Decision,
 	type DecisionSearchResult,
@@ -53,8 +55,8 @@ import { useBrowserConnection } from './hooks/useBrowserConnection';
 import { getWebVersion } from './utils/version';
 import { collectArchivedMilestoneKeys, collectMilestoneIds, milestoneKey } from './utils/milestones';
 import { getTaskTypeValues } from '../utils/task-type-config';
-import { readRememberedTaskLayout, TASK_LAYOUT_PATHS, type TaskLayout } from './lib/task-view';
-import { isQuestionFragment, pageBeneath, readTaskRouteState, taskLinkTarget, type TaskRouteState, taskRouteOf, viewedFileOf } from './lib/task-links';
+import { boardCopyKeyOf, readRememberedTaskLayout, TASK_LAYOUT_PATHS, type TaskLayout } from './lib/task-view';
+import { isQuestionFragment, pageBeneath, readTaskRouteState, TASK_HISTORY_FRAGMENT, taskLinkTarget, type TaskRouteState, taskRouteOf, viewedFileOf } from './lib/task-links';
 import { documentStoreKey } from '../utils/document-id';
 import { reconcileById } from './utils/reconcile';
 import { parseBrowserLoadingState } from '../utils/browser-loading-state';
@@ -90,7 +92,7 @@ export function AppContent({
   onDependencyCleanup: ReportDependencyCleanup;
 }) {
   const { apiClient, canWrite, projectId, sections } = useBrowserAccess();
-  const showReleases = useProjectReleases();
+  const standaloneLiveBoard = useStandaloneLiveBoard();
   const { t } = useI18n();
   const overviewProject = overviewTask ? projectId : undefined;
   const landingPath = (sections.tasks && TASK_LAYOUT_PATHS[readRememberedTaskLayout()])
@@ -137,10 +139,13 @@ export function AppContent({
   const [milestoneEntities, setMilestoneEntities] = useState<Milestone[]>([]);
   const [archivedMilestones, setArchivedMilestones] = useState<Milestone[]>([]);
   const [showReconnectToast, setShowReconnectToast] = useState(false);
-  const [taskConfirmation, setTaskConfirmation] = useState<string | null>(null);
+  const [taskConfirmation, setTaskConfirmation] = useState<
+    { key: 'app.uuidTaskCreated'; id: string } | { key: 'app.draftCreated' | 'app.taskCreated'; id: string; title: string } | null
+  >(null);
   
   // Initialization state
   const [isInitialized, setIsInitialized] = useState<boolean | null>(canWrite ? null : true);
+  const [boardCopyKey, setBoardCopyKey] = useState<string | null>(null);
   
   // Centralized data state
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -197,25 +202,25 @@ export function AppContent({
     });
   }, []);
 
-  // Check initialization status on mount
+  // The same status response identifies the local copy for browser-only board preferences.
+  const checkInitStatus = useCallback(async () => {
+    const status = await apiClient.checkStatus();
+    setBoardCopyKey(status.initialized ? boardCopyKeyOf(status.projectPath, status.backlogDirectory) : null);
+    return status.initialized;
+  }, [apiClient]);
+
   React.useEffect(() => {
     if (!canWrite) return;
-    const checkInitStatus = async () => {
-      try {
-        const status = await apiClient.checkStatus();
-        setIsInitialized(status.initialized);
-      } catch (error) {
-        // If we can't check status, assume not initialized
-        console.error('Failed to check initialization status:', error);
-        setIsInitialized(false);
-      }
-    };
-    checkInitStatus();
-  }, [canWrite]);
+    void checkInitStatus().then(setIsInitialized).catch((error) => {
+      console.error('Failed to check initialization status:', error);
+      setIsInitialized(false);
+    });
+  }, [canWrite, checkInitStatus]);
 
   const handleInitialized = useCallback(() => {
     setIsInitialized(true);
-  }, []);
+    void checkInitStatus().catch((error) => console.error('Failed to identify the initialized board:', error));
+  }, [checkInitStatus]);
 
   const applySearchResults = useCallback((results: SearchResult[]) => {
     const taskResults = results.filter((result): result is TaskSearchResult => result.type === 'task');
@@ -644,7 +649,7 @@ export function AppContent({
     if (isCreatingUuid) {
       try {
         const { id } = await apiClient.createUuidTask(input);
-        setTaskConfirmation(`Задача создана локально. Временный ID: ${id}`);
+        setTaskConfirmation({ key: 'app.uuidTaskCreated', id });
       } finally {
         // A lost response can still leave a saved card in the queue.
         requestOutgoingStatus();
@@ -653,10 +658,11 @@ export function AppContent({
     }
     const createdTask = await apiClient.createTask(input);
     requestOutgoingStatus();
-    setTaskConfirmation(t(isCreatingDraft ? "app.draftCreated" : "app.taskCreated", {
+    setTaskConfirmation({
+      key: isCreatingDraft ? "app.draftCreated" : "app.taskCreated",
       title: createdTask.title,
       id: createdTask.id.replace('task-', ''),
-    }));
+    });
     clearTaskView();
     await refreshData();
   };
@@ -799,7 +805,7 @@ export function AppContent({
   // but no previous history entry, so Close must replace the full page with that origin.
   const expandTask = taskRoute?.presentation === 'panel' ? () => {
     const target = taskLinkTarget({ id: taskRoute.taskId, title: pageTask?.title ?? '' }, location, overviewProject);
-    const sectionHash = viewedFileOf(location) || isQuestionFragment(location.hash) ? location.hash : '';
+    const sectionHash = viewedFileOf(location) || isQuestionFragment(location.hash) || location.hash === TASK_HISTORY_FRAGMENT ? location.hash : '';
     navigate(target.href + sectionHash, {
       replace: true,
       state: target.state ?? { background: pageBeneath(location, overviewProject), replaceOnClose: true, ...(overviewTask ? { fromOverview: true } : {}) } satisfies TaskRouteState,
@@ -835,7 +841,7 @@ export function AppContent({
   );
 
   return (
-    <ProjectProvider config={config}>
+    <ProjectProvider config={config} boardCopyKey={boardCopyKey}>
       <TaskIdIndexProvider tasks={tasks} docs={docs} decisions={decisions}>
         {overviewTask ? taskPage : <Routes location={pageLocation}>
           <Route
@@ -865,14 +871,16 @@ export function AppContent({
               <Route path="drafts" element={<DraftsList onNewDraft={handleNewDraft} statuses={statuses} priorities={config?.priorities} dateFormat={config?.dateFormat} />} />
             )}
             {projectRecordRoutes}
-            {showReleases && (
+            {standaloneLiveBoard && (
               <>
+                <Route path="tracker" element={<TrackerPage />} />
                 <Route path="releases" element={<ReleasesPage />} />
                 <Route path="releases/new" element={<ReleaseCreatePage />} />
                 <Route path="releases/:id" element={<ReleaseDetailPage />} />
               </>
             )}
-            <Route path="settings" element={<Settings />} />
+            <Route path="settings" element={<Settings onSaved={setConfig} />} />
+            <Route path="users" element={standaloneLiveBoard ? <UsersPage /> : <Navigate to={landingPath} replace />} />
             {!canWrite && <Route path="*" element={<Navigate to={landingPath} replace />} />}
           </Route>
         </Routes>}
@@ -900,7 +908,7 @@ export function AppContent({
       {/* Task Creation Confirmation Toast */}
       {taskConfirmation && (
         <SuccessToast
-          message={taskConfirmation}
+          message={t(taskConfirmation.key, taskConfirmation)}
           onDismiss={() => setTaskConfirmation(null)}
           icon={
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

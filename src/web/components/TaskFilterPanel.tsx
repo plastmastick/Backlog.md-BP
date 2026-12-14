@@ -25,6 +25,13 @@ interface TaskFilterPanelProps {
 
 const DROPDOWN_CLASS = "w-full md:w-auto md:min-w-[11rem]";
 
+const roleLabels = {
+	taskAuthor: "taskDetails.taskAuthor",
+	taskAnalyst: "tracker.analyst",
+	taskDeveloper: "tracker.developer",
+	taskTester: "tracker.tester",
+} as const;
+
 interface FilterSelectProps {
 	/** The name shown on the control, as on the dropdown buttons beside it. */
 	name: string;
@@ -116,7 +123,7 @@ export default function TaskFilterPanel({
 				options={[{ value: UNASSIGNED, label: t("tasks.unassigned") }, ...valuesAsOptions(assignees)]}
 				onChange={(assignee) => onChange({ assignee })}
 			/>
-			{TASK_ROLE_FIELDS.map(({ field, label }) => {
+			{TASK_ROLE_FIELDS.map(({ field }) => {
 				const options = roleOptions[field];
 				const byName = new Map(options.map((name) => [name.toLowerCase(), name]));
 				return (
@@ -126,9 +133,9 @@ export default function TaskFilterPanel({
 						selectedLabels={filters[field].map((name) => byName.get(name) ?? name)}
 						onChange={(names) => onChange({ [field]: names.map((name) => name.toLowerCase()) })}
 						menuId={`${id}-${field}`}
-						label={label}
-						noOptionsLabel="Нет назначений"
-						clearLabel="Очистить фильтр"
+						label={t(roleLabels[field])}
+						noOptionsLabel={t("tasks.noRoleAssignments")}
+						clearLabel={t("tasks.clearRoleFilter")}
 						className={DROPDOWN_CLASS}
 					/>
 				);

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { stdin as input } from "node:process";
 import { createInterface } from "node:readline/promises";
 import * as clack from "@clack/prompts";
-import { Command, type OptionValues } from "commander";
+import { Command, InvalidArgumentError, type OptionValues } from "commander";
 import blessed from "neo-neo-bblessed";
 import { runAdvancedConfigWizard } from "./commands/advanced-config-wizard.ts";
 import { type CompletionInstallResult, installCompletion, registerCompletionCommand } from "./commands/completion.ts";
@@ -37,6 +37,7 @@ import { watchJson } from "./commands/watch-json.ts";
 import { registerWorkspaceCommands, resolveWorkspaceTarget } from "./commands/workspace.ts";
 import { DEFAULT_DIRECTORIES, DEFAULT_FILES, DEFAULT_STATUSES } from "./constants/index.ts";
 import { CONTENT_RECORD_WORDS, describeContentRecordChange, formatCleanupResult } from "./core/backlog.ts";
+import { applyProjectPlan, previewProjectPlan, reportBoardProjects } from "./core/board-project-report.ts";
 import {
 	applyCliConfigSet,
 	CONFIG_GET_KEYS,
@@ -459,6 +460,8 @@ function parseMilestoneTaskHandling(value: string | undefined): MilestoneRemoveA
 function hasCreateFieldFlags(options: Record<string, unknown>): boolean {
 	return Boolean(
 		options.description !== undefined ||
+			options.workOptions !== undefined ||
+			options.projectKey !== undefined ||
 			options.desc !== undefined ||
 			options.assignee !== undefined ||
 			options.status !== undefined ||
@@ -490,6 +493,10 @@ function hasCreateFieldFlags(options: Record<string, unknown>): boolean {
 function hasEditFieldFlags(options: Record<string, unknown>): boolean {
 	return Boolean(
 		options.title !== undefined ||
+			options.workOptions !== undefined ||
+			options.clearWorkOptions ||
+			options.functionalSummary !== undefined ||
+			options.projectKey !== undefined ||
 			options.description !== undefined ||
 			options.desc !== undefined ||
 			options.assignee !== undefined ||
@@ -554,6 +561,8 @@ function hasEditFieldFlags(options: Record<string, unknown>): boolean {
  */
 const PER_TASK_ONLY_EDIT_FLAGS: ReadonlyArray<{ option: string; flag: string }> = [
 	{ option: "title", flag: "--title" },
+	{ option: "projectKey", flag: "--project-key" },
+	{ option: "functionalSummary", flag: "--functional-summary" },
 	{ option: "jiraKey", flag: "--jira-key" },
 	{ option: "jiraTitle", flag: "--jira-title" },
 	{ option: "description", flag: "--description" },
@@ -583,6 +592,15 @@ const PER_TASK_ONLY_EDIT_FLAGS: ReadonlyArray<{ option: string; flag: string }> 
 	{ option: "ac", flag: "--ac" },
 	{ option: "dod", flag: "--dod" },
 ];
+
+const WORK_OPTIONS_HELP =
+	"set work options (llm-areview, llm-dev, llm-qa; comma-separated or repeatable; metadata only)";
+
+function collectWorkOptions(value: string, previous: string[] = []): string[] {
+	const options = value.split(",").map((option) => option.trim());
+	if (options.some((option) => !option)) throw new InvalidArgumentError("Expected a non-empty list of work options.");
+	return [...previous, ...options];
+}
 
 function findPerTaskOnlyFlag(options: Record<string, unknown>): string | null {
 	for (const { option, flag } of PER_TASK_ONLY_EDIT_FLAGS) {
@@ -1584,6 +1602,44 @@ addHelpSchema(program.command("init [projectName]"), {
 
 const taskCmd = program.command("task").aliases(["tasks"]).description("create, list, view, edit, and manage tasks");
 
+taskCmd
+	.command("project-report")
+	.description(
+		"report board projects by task family in local active, completed, archived and UUID records (JSON, no writes)",
+	)
+	.option("--plan <file>", "preview a JSON list of {rootId, projectKey} entries and print its approval fingerprint")
+	.action(async ({ plan }: { plan?: string }) => {
+		try {
+			const root = await requireProjectRoot();
+			const report =
+				plan === undefined
+					? await reportBoardProjects(root)
+					: await previewProjectPlan(root, JSON.parse(await readFile(plan, "utf8")));
+			console.log(JSON.stringify(report, null, 2));
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : String(error));
+			process.exitCode = 1;
+		}
+	});
+
+taskCmd
+	.command("project-apply <plan>")
+	.description("apply approved board project assignments to local task families (no Git writes)")
+	.requiredOption("--expect <fingerprint>", "fingerprint from task project-report --plan")
+	.action(async (plan: string, { expect }: { expect: string }) => {
+		try {
+			const result = await applyProjectPlan(
+				await requireProjectRoot(),
+				JSON.parse(await readFile(plan, "utf8")),
+				expect,
+			);
+			console.log(JSON.stringify(result, null, 2));
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : String(error));
+			process.exitCode = 1;
+		}
+	});
+
 /** `--json` and `--plain` may be given to the parent `task` command as well as to its subcommand. */
 function taskReadOptions(options: ReadOutputOptions): ReadOutputOptions {
 	const taskOptions = taskCmd.opts<ReadOutputOptions>();
@@ -1631,6 +1687,11 @@ addHelpSchema(taskCmd.command("create [title]"), {
 	.option("-s, --status <status>", "set task status")
 	.option("--priority <priority>", "set task priority")
 	.option("--type <type>", "set task type")
+	.option("--work-options <options>", WORK_OPTIONS_HELP, collectWorkOptions)
+	.option(
+		"--project-key <key>",
+		"select a configured board project (required for root tasks if configured; subtasks inherit)",
+	)
 	.option(
 		"-a, --assignee <assignees>",
 		'assign one or more @names (comma-separated or repeatable; "" leaves unassigned)',
@@ -1709,6 +1770,17 @@ addHelpSchema(taskCmd.command("create [title]"), {
 				clack.cancel("Task create cancelled.");
 				return;
 			}
+			if (config?.boardProjects?.length && wizardInput.status?.toLowerCase() !== "draft") {
+				const projectKey = await clack.select({
+					message: "Board project",
+					options: config.boardProjects.map(({ key, name, code }) => ({ value: key, label: `${name} (${code})` })),
+				});
+				if (clack.isCancel(projectKey)) {
+					clack.cancel("Task create cancelled.");
+					return;
+				}
+				wizardInput.projectKey = projectKey;
+			}
 			try {
 				if (createAsUuid) {
 					await enqueueUuidTask(wizardInput);
@@ -1754,6 +1826,8 @@ addHelpSchema(taskCmd.command("create [title]"), {
 				typeof options.milestone === "string" ? await resolveCliMilestoneInput(core, options.milestone) : undefined;
 			const input: TaskCreateInput = {
 				title: title ?? "",
+				projectKey: options.projectKey,
+				workOptions: parseDelimitedStringList(options.workOptions) as TaskCreateInput["workOptions"],
 				description: options.description || options.desc ? String(options.description || options.desc) : undefined,
 				status: createAsDraft ? "Draft" : options.status ? String(options.status) : undefined,
 				dueDate: typeof options.dueDate === "string" ? options.dueDate : undefined,
@@ -3256,10 +3330,24 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 		editArgs.definitionOfDoneUncheck = uncheckDod;
 	}
 
+	if (options.clearWorkOptions && options.workOptions !== undefined) {
+		console.error(`Use either --work-options or --clear-work-options, not both.\n${NO_CHANGES_APPLIED}`);
+		process.exitCode = 1;
+		return;
+	}
+	const workOptions = options.clearWorkOptions
+		? []
+		: (parseDelimitedStringList(options.workOptions) as TaskUpdateInput["workOptions"]);
 	if (taskIds.length === 1) {
 		let updatedTask: Task;
 		try {
-			updatedTask = await target.update(core, existingTask, { ...buildTaskUpdateInput(editArgs), ...jiraUpdate });
+			updatedTask = await target.update(core, existingTask, {
+				...buildTaskUpdateInput(editArgs),
+				...jiraUpdate,
+				projectKey: options.projectKey,
+				functionalSummary: options.functionalSummary,
+				workOptions,
+			});
 		} catch (error) {
 			console.error(formatTaskEditError(error, existingTask.id, target.label.toLowerCase()));
 			process.exitCode = 1;
@@ -3275,7 +3363,11 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 	// rather than repeating a full task body for every ID.
 	for (const task of resolvedTasks) {
 		try {
-			const updated = await target.update(core, task, { ...buildTaskUpdateInput(editArgs), ...jiraUpdate });
+			const updated = await target.update(core, task, {
+				...buildTaskUpdateInput(editArgs),
+				...jiraUpdate,
+				workOptions,
+			});
 			console.log(`Updated ${target.label.toLowerCase()} ${updated.id}`);
 		} catch (error) {
 			editFailures.push({ taskId: task.id, message: formatTaskEditError(error, task.id, target.label.toLowerCase()) });
@@ -3295,6 +3387,9 @@ function configureEditCommand(cmd: Command) {
 	// Parser errors happen before the action can write, so they always get the sentence.
 	cmd.configureOutput({ outputError: (text, write) => write(`${text}${NO_CHANGES_APPLIED}\n`) });
 	return cmd
+		.option("--project-key <key>", "assign a configured board project to an unassigned task or draft")
+		.option("--work-options <options>", `${WORK_OPTIONS_HELP}; replaces the list`, collectWorkOptions)
+		.option("--clear-work-options", "remove all work options")
 		.optionsGroup("Core fields:")
 		.option("-t, --title <title>", "set title (renames the Markdown file while keeping the ID)")
 		.option("-d, --description <text>", "replace description")
@@ -3357,6 +3452,10 @@ function configureEditCommand(cmd: Command) {
 		.option("--notes <text>", "replace implementation notes")
 		.option("--append-notes <text>", "append to implementation notes (repeatable)", createMultiValueAccumulator())
 		.option("--final-summary <text>", "replace final summary")
+		.option(
+			"--functional-summary <text>",
+			"append a dated functional summary to task history (one to three sentences; not for drafts)",
+		)
 		.option("--append-final-summary <text>", "append to final summary (repeatable)", createMultiValueAccumulator())
 		.option("--clear-final-summary", "remove final summary")
 		.option(
@@ -3846,6 +3945,8 @@ addHelpSchema(draftCmd.command("create <title>"), {
 	examples: ['backlog draft create "Spike GraphQL" -d "Explore schema caching"'],
 })
 	.description("create a new draft")
+	.option("--project-key <key>", "select a configured board project for the draft")
+	.option("--work-options <options>", WORK_OPTIONS_HELP, collectWorkOptions)
 	.option("-d, --description <text>", "draft description")
 	.option("--desc <text>", "alias for --description")
 	.option(
@@ -3862,6 +3963,8 @@ addHelpSchema(draftCmd.command("create <title>"), {
 		try {
 			const { task, filePath } = await core.createTaskFromInput({
 				title,
+				projectKey: options.projectKey,
+				workOptions: parseDelimitedStringList(options.workOptions) as TaskCreateInput["workOptions"],
 				description: options.description || options.desc ? String(options.description || options.desc) : undefined,
 				status: "Draft",
 				assignee: parseClearableStringList(options.assignee),
@@ -3968,12 +4071,21 @@ addHelpSchema(draftCmd.command("promote <taskId>"), {
 	examples: ["backlog draft promote DRAFT-1"],
 })
 	.description("promote draft to task")
-	.action(async (taskId: string) => {
+	.option("--project-key <key>", "select a configured board project if the draft has none")
+	.option("--work-options <options>", `${WORK_OPTIONS_HELP}; replaces the list`, collectWorkOptions)
+	.action(async (taskId: string, options) => {
 		const cwd = await requireProjectRoot();
 		const core = new Core(cwd);
 		try {
 			// Same as archive: the argument selects the file, so it must not be re-resolved by ID.
-			if (await core.promoteDraft(taskId)) {
+			if (
+				await core.promoteDraft(
+					taskId,
+					undefined,
+					options.projectKey,
+					parseDelimitedStringList(options.workOptions) as TaskCreateInput["workOptions"],
+				)
+			) {
 				console.log(`Promoted draft ${normalizeId(taskId, DRAFT_PREFIX)}`);
 			} else {
 				console.error(`Draft ${taskId} not found.`);
@@ -5497,6 +5609,7 @@ addHelpSchema(configCmd.command("set <key> <value>"), {
 	],
 	notes: [
 		"board_status_groups accepts a JSON array of {title, stages: [{status, title}]} groups for the live web board. Each group needs at least two distinct configured statuses; a status can appear only once. Use [] for a flat board.",
+		"board_projects accepts a JSON array of {key, name, code} entries. Existing keys and codes cannot be removed or changed. Use --project-key with task create when the catalog is enabled.",
 		'In Windows PowerShell 5.1, escape JSON double quotes as \\" inside the single-quoted argument when calling backlog.exe.',
 	],
 	examples: [
@@ -5860,6 +5973,7 @@ const browserCmd = program
 		"listening hostname or IP for this run. DANGER: remote access is unauthenticated; see warning below",
 	)
 	.option("--no-open", "don't automatically open browser")
+	.option("--tracker-login <@login>", "explicit local identity for task subscriptions (standalone board only)")
 	.option("--non-interactive", "automatically use next free port without asking")
 	.addHelpText("after", `\n${"=".repeat(72)}\n${REMOTE_ACCESS_WARNING}\n${"=".repeat(72)}\n`)
 	.action(async (options) => {
@@ -5868,7 +5982,7 @@ const browserCmd = program
 			const { BacklogServer, findNextAvailablePort, isPortAvailable, resolveBrowserHost } = await import(
 				"./server/index.ts"
 			);
-			const server = new BacklogServer(target);
+			const server = new BacklogServer(target, { trackerLogin: options.trackerLogin });
 			const core = server.standaloneProject?.core;
 			const config = await core?.filesystem.loadConfig();
 			const defaultPort = config?.defaultPort ?? 6420;

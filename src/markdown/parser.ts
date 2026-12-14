@@ -12,10 +12,13 @@ import { parseSourceQuestion } from "../utils/decision-source-question.ts";
 import { normalizeDueDate } from "../utils/due-date.ts";
 import { normalizePriorityValue } from "../utils/priority-config.ts";
 import { validateStageHistory } from "../utils/stage-durations.ts";
+import { parseTaskActivity } from "../utils/task-activity.ts";
+import { readTaskGeneration } from "../utils/task-generation.ts";
 import { getTaskRevision } from "../utils/task-revision.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
+import { readTaskWorkOptions } from "../utils/task-work-options.ts";
 import { markdownHeader, readMarkdownFile } from "./document-file.ts";
-import { normalizeYamlOpeningLine, parseFrontmatter, preprocessFrontmatter } from "./frontmatter.ts";
+import { parseNormalizedFrontmatter } from "./frontmatter.ts";
 import {
 	AcceptanceCriteriaManager,
 	CommentsManager,
@@ -44,11 +47,7 @@ function normalizeDate(value: unknown): string {
 }
 
 export function parseMarkdown(content: string, dateFields: readonly string[] = []): ParsedMarkdown {
-	const source = normalizeYamlOpeningLine(content).replace(
-		/^---\r?\n([\s\S]*?)\r?\n---/,
-		(_header, fields: string) => `---\n${preprocessFrontmatter(fields)}\n---`,
-	);
-	const parsed = parseFrontmatter(source, dateFields);
+	const parsed = parseNormalizedFrontmatter(content, dateFields);
 	return {
 		frontmatter: parsed.data,
 		content: parsed.content.trim(),
@@ -87,6 +86,9 @@ export function parseTask(content: string): Task {
 	const id = String(frontmatter.id || "");
 	const status = String(frontmatter.status || "");
 	const statusHistory = parseStatusHistory(frontmatter.status_history, status);
+	const activityHistory = parseTaskActivity(frontmatter.activity_history);
+	const taskGeneration = readTaskGeneration(frontmatter.task_generation);
+	const workOptions = readTaskWorkOptions(frontmatter.work_options);
 	const dependencies = frontmatter.dependencies;
 	if (Array.isArray(dependencies)) {
 		const invalidIndex = dependencies.findIndex(isStructuredDependency);
@@ -113,11 +115,15 @@ export function parseTask(content: string): Task {
 	return {
 		revision: getTaskRevision(content),
 		id,
+		...(taskGeneration && { taskGeneration }),
 		title: String(frontmatter.title || ""),
 		...(typeof frontmatter.jira_key === "string" && { jiraKey: frontmatter.jira_key }),
+		...(typeof frontmatter.project_key === "string" && { projectKey: frontmatter.project_key }),
 		...(typeof frontmatter.jira_title === "string" && { jiraTitle: frontmatter.jira_title }),
 		status,
 		...(statusHistory && { statusHistory }),
+		...(activityHistory && { activityHistory }),
+		...(workOptions.length > 0 && { workOptions }),
 		assignee: Array.isArray(frontmatter.assignee)
 			? frontmatter.assignee.map(String)
 			: frontmatter.assignee

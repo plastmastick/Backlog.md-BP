@@ -166,6 +166,7 @@ export function RefTaskList({
 	rightLabel?: (item: StatisticsTaskRef) => ReactNode;
 }) {
 	const navigate = useNavigate();
+	const { t } = useI18n();
 	const addressLocation = useAddressBarLocation();
 	if (items.length === 0) return null;
 	const idWidth = `${Math.max(4, ...items.map((t) => t.id.length))}ch`;
@@ -207,7 +208,7 @@ export function RefTaskList({
 						<OpenQuestionsMark task={taskObj} />
 					</span>
 					<span className="whitespace-nowrap font-mono text-xs text-ink-3">
-						{rightLabel ? rightLabel(item) : `${item.ageDays}d`}
+						{rightLabel ? rightLabel(item) : t("stats.daysShort", { days: item.ageDays })}
 					</span>
 				</div>
 			</li>
@@ -321,7 +322,7 @@ function PortfolioRow({ node, sortKey }: { node: WorkspacePortfolioNode; sortKey
 					to={tasksHref}
 					className="flex items-center gap-1.5 rounded-control font-mono text-xs text-ink-2 hover:text-ink hover:underline focus-ring"
 				>
-					<span>{`${node.openTasks} open / ${node.totalTasks}`}</span>
+					<span>{t("stats.openOfTotal", { open: node.openTasks, total: node.totalTasks })}</span>
 					<span className="text-ink-3">{`(${node.completionPercentage}%)`}</span>
 				</Link>
 
@@ -377,8 +378,8 @@ export function PortfolioTabView({ snapshot }: { snapshot: StatisticsSnapshot })
 			id: node.id,
 			value: node.openTasks,
 			title: node.lineage,
-			subtitle: `${node.openTasks} open / ${node.totalTasks} (${node.completionPercentage}%)`,
-			badge: `${meta.label} · ${node.stages.ready} ready`,
+			subtitle: `${t("stats.openOfTotal", { open: node.openTasks, total: node.totalTasks })} (${node.completionPercentage}%)`,
+			badge: `${meta.label} · ${t("stats.readyCount", { count: node.stages.ready })}`,
 			fill: meta.tileFill,
 			borderColor: meta.borderColor,
 			href: node.id === "." ? "/statistics" : `${projectPageBase(node.id)}/statistics`,
@@ -456,10 +457,10 @@ export function PortfolioTabView({ snapshot }: { snapshot: StatisticsSnapshot })
 
 			<Section
 				title={t("stats.portfolioTreemap")}
-				badge={<span className="font-mono text-xs text-ink-3">Sized by open tasks</span>}
+				badge={<span className="font-mono text-xs text-ink-3">{t("stats.sizedByOpen")}</span>}
 			>
 				<div className="panel-gutter">
-					<TreemapChart items={treemapItems} emptyLabel="No open tasks across projects" />
+					<TreemapChart items={treemapItems} emptyLabel={t("stats.emptyPortfolio")} />
 				</div>
 			</Section>
 		</div>
@@ -499,7 +500,7 @@ function UnblockerRow({
 				<span className="flex shrink-0 items-center gap-1.5">
 					{item.immediateReadyCount > 0 && (
 						<span className="rounded-chip bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium text-accent-text">
-							{`${item.immediateReadyCount} ready next`}
+							{t("stats.readyNext", { count: item.immediateReadyCount })}
 						</span>
 					)}
 					<span className="rounded-chip bg-blocked-bg px-1.5 py-0.5 font-mono text-[11px] font-medium text-blocked">
@@ -567,7 +568,7 @@ export function BottlenecksTabView({
 	const healthRightLabel = (item: StatisticsTaskRef) => {
 		if (healthSlice === "blocked" && item.blockerSummary) return item.blockerSummary;
 		if (healthSlice === "overdue" && item.dueDate) return item.dueDate;
-		return `${item.daysSinceUpdate}d`;
+		return t("stats.daysShort", { days: item.daysSinceUpdate });
 	};
 
 	return (
@@ -604,7 +605,7 @@ export function BottlenecksTabView({
 								className="rounded-control border border-line bg-surface p-2.5 transition-colors hover:bg-hover focus-ring"
 							>
 								<p className="font-mono text-base font-semibold text-you">{waiting.openQuestionsCount}</p>
-								<p className="text-xs text-ink-2">Questions</p>
+								<p className="text-xs text-ink-2">{t("stats.questions")}</p>
 								{waiting.downstreamBlockedByQuestionsCount > 0 && (
 									<p className="mt-1 font-mono text-[11px] text-blocked">
 										{t("stats.downstreamHeld", { count: waiting.downstreamBlockedByQuestionsCount })}
@@ -616,11 +617,11 @@ export function BottlenecksTabView({
 								className="rounded-control border border-line bg-surface p-2.5 transition-colors hover:bg-hover focus-ring"
 							>
 								<p className="font-mono text-base font-semibold text-ink">{waiting.proposedDecisionsCount}</p>
-								<p className="text-xs text-ink-2">Proposed decisions</p>
+								<p className="text-xs text-ink-2">{t("stats.proposedDecisions")}</p>
 							</Link>
 							<div className="rounded-control border border-line bg-surface p-2.5">
 								<p className="font-mono text-base font-semibold text-ink">{responseDisplay}</p>
-								<p className="text-xs text-ink-2">Median answer time</p>
+								<p className="text-xs text-ink-2">{t("stats.medianAnswerTime")}</p>
 							</div>
 						</div>
 
@@ -646,7 +647,7 @@ export function BottlenecksTabView({
 												</TaskLink>
 											</span>
 											<span className="shrink-0 font-mono text-xs text-ink-3">
-												{`${q.additionalQuestions > 0 ? `+${q.additionalQuestions} · ` : ""}${q.waitingDays}d`}
+												{q.additionalQuestions > 0 && `+${q.additionalQuestions} · `}{t("stats.daysShort", { days: q.waitingDays })}
 											</span>
 										</li>
 									);
@@ -713,15 +714,15 @@ export function BottlenecksTabView({
 			>
 				{healthSlice === "blocked" && bottlenecks.blockedTasks.total > 0 && (
 					<div className="flex flex-wrap items-center gap-2 border-t border-line-soft panel-gutter py-2 font-mono text-xs text-ink-2">
-						<span>{`${bottlenecks.blockedByWorkCount} on open work`}</span>
+						<span>{t("stats.onOpenWork", { count: bottlenecks.blockedByWorkCount })}</span>
 						{bottlenecks.blockedByUnknownCount > 0 && (
 							<span className="rounded-chip bg-blocked-bg px-1.5 py-0.5 text-blocked">
-								{`${bottlenecks.blockedByUnknownCount} unknown ID`}
+								{t("stats.unknownId", { count: bottlenecks.blockedByUnknownCount })}
 							</span>
 						)}
 						{bottlenecks.blockedByAbandonedCount > 0 && (
 							<span className="rounded-chip bg-you-bg px-1.5 py-0.5 text-you">
-								{`${bottlenecks.blockedByAbandonedCount} archived unfinished`}
+								{t("stats.archivedUnfinished", { count: bottlenecks.blockedByAbandonedCount })}
 							</span>
 						)}
 					</div>
@@ -754,9 +755,9 @@ const TYPE_PALETTE = [
 function MilestoneProgressItem({ row, routeScope }: { row: MilestoneStatisticsRow; routeScope: StatisticsRouteScope }) {
 	const { t } = useI18n();
 	const riskBadge = row.isOverdue ? (
-		<span className="rounded-chip bg-blocked-bg px-1.5 py-0.5 text-blocked">OVERDUE</span>
+		<span className="rounded-chip bg-blocked-bg px-1.5 py-0.5 text-blocked">{t("stats.overdue")}</span>
 	) : row.atRisk ? (
-		<span className="rounded-chip bg-you-bg px-1.5 py-0.5 text-you">AT RISK</span>
+		<span className="rounded-chip bg-you-bg px-1.5 py-0.5 text-you">{t("stats.atRisk")}</span>
 	) : null;
 
 	return (
@@ -857,7 +858,7 @@ export function DeliveryAndRigorTabView({
 							</ul>
 							{emptyMilestones.length > 0 && (
 								<p className="border-t border-line-soft panel-gutter py-2.5 text-xs text-ink-3">
-									{`No assigned tasks: ${emptyMilestones.map((m) => `${m.title} (${m.id})`).join(", ")}`}
+									{t("stats.noAssignedTasks", { items: emptyMilestones.map((m) => `${m.title} (${m.id})`).join(", ") })}
 								</p>
 							)}
 						</>
@@ -895,8 +896,8 @@ export function DeliveryAndRigorTabView({
 							<RigorGauge
 								percent={audit.fullLoopPercentage}
 								color="var(--color-syntax-string)"
-								label="Finished full Core Loop"
-								detail={`${audit.fullLoopCount}/${audit.totalDone} done`}
+								label={t("stats.finishedCoreLoop")}
+								detail={t("stats.doneFraction", { count: audit.fullLoopCount, total: audit.totalDone })}
 							/>
 						</div>
 
@@ -911,7 +912,7 @@ export function DeliveryAndRigorTabView({
 							</div>
 							<div className="rounded-control bg-surface-2 p-2.5">
 								<p className="text-sm font-semibold text-ink">{rigor.readyToCloseParents.length}</p>
-								<p className="font-sans text-ink-2">Parents ready to close</p>
+								<p className="font-sans text-ink-2">{t("stats.parentsReadyToClose")}</p>
 							</div>
 						</div>
 					</div>
@@ -938,7 +939,7 @@ export function DeliveryAndRigorTabView({
 									{t("nav.docs")}
 								</Link>
 								<span className="font-mono text-ink-2">
-									{`${records.documents.active} active · ${records.documents.archived} archived`}
+									{t("stats.activeArchived", { active: records.documents.active, archived: records.documents.archived })}
 								</span>
 							</div>
 							<RecordCountChips counts={records.documents.byLabel} sortByCount />
@@ -953,7 +954,7 @@ export function DeliveryAndRigorTabView({
 									{t("nav.decisions")}
 								</Link>
 								<span className="font-mono text-ink-2">
-									{`${records.decisions.active} active · ${records.decisions.archived} archived`}
+									{t("stats.activeArchived", { active: records.decisions.active, archived: records.decisions.archived })}
 								</span>
 							</div>
 							<RecordCountChips counts={records.decisions.byStatus} />
@@ -1115,7 +1116,7 @@ export function WorkloadAndHotspotsTabView({
 								className="rounded-control border border-you/40 bg-you-bg/40 p-3"
 							>
 								<p className="font-mono text-xs font-semibold text-you">
-									{`Ready ${pred.readyTask.id} overlaps active ${pred.activeTaskIds.join(", ")}`}
+									{t("stats.readyOverlapsActive", { task: pred.readyTask.id, ids: pred.activeTaskIds.join(", ") })}
 								</p>
 								<p className="mt-1 font-mono text-xs text-ink">{pred.overlappingFiles.join(", ")}</p>
 							</div>
@@ -1150,7 +1151,7 @@ export function WorkloadAndHotspotsTabView({
 											}}
 										/>
 									</div>
-									<span className="font-mono text-ink-2">{`${h.openTaskCount} open / ${h.taskCount}`}</span>
+									<span className="font-mono text-ink-2">{t("stats.openOfTotal", { open: h.openTaskCount, total: h.taskCount })}</span>
 								</li>
 							);
 						})}

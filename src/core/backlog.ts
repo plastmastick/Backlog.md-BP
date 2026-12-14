@@ -14,7 +14,7 @@ import {
 } from "../file-system/operations.ts";
 import { type GitBranchTip, type GitIndexEntry, GitOperations } from "../git/operations.ts";
 import { FrontmatterReferenceError } from "../markdown/frontmatter.ts";
-import { parseDecision, parseDocument, parseTask } from "../markdown/parser.ts";
+import { parseDecision, parseDocument, parseMarkdown, parseTask } from "../markdown/parser.ts";
 import { serializeDecision } from "../markdown/serializer.ts";
 import {
 	assertSectionInputHasNoMarkerLines,
@@ -96,6 +96,7 @@ import {
 	getValidStatuses as resolveValidStatuses,
 } from "../utils/status.ts";
 import { executeStatusCallback } from "../utils/status-callback.ts";
+import { normalizeFunctionalSummary } from "../utils/task-activity.ts";
 import {
 	buildDefinitionOfDoneItems,
 	normalizeStringList,
@@ -127,6 +128,7 @@ import { sortByOrdinal } from "../utils/task-sorting.ts";
 import { attachSubtaskSummaries, findDirectSubtasks } from "../utils/task-subtasks.ts";
 import { formatValidTaskTypeValues, resolveTaskTypeValue } from "../utils/task-type-config.ts";
 import { upsertTaskUpdatedDate } from "../utils/task-updated-date.ts";
+import { normalizeTaskWorkOptions } from "../utils/task-work-options.ts";
 import { isTerminalStatus } from "../utils/terminal-status.ts";
 import { formatUtcTimestamp, normalizeStoredTimestamp, parseStoredUtcDate } from "../utils/utc-timestamp.ts";
 import { moveWithoutReplacing } from "./archived-task-move.ts";
@@ -164,6 +166,7 @@ import {
 } from "./reorder.ts";
 import { SearchIndex, SearchService } from "./search-service.ts";
 import { TaskIdentityIndex, type TaskIdentityRecord } from "./task-identity-index.ts";
+import { resolveTaskProject, TaskProjectError } from "./task-lifecycle.ts";
 import {
 	BranchTaskLoader,
 	type BranchTaskStateEntry,
@@ -338,6 +341,8 @@ function buildUpdatedDateComparableTask(task: Task): Record<string, unknown> {
 	return {
 		id: task.id,
 		title: task.title,
+		projectKey: task.projectKey,
+		workOptions: task.workOptions,
 		status: task.status,
 		assignee: task.assignee ?? [],
 		reporter: task.reporter,
@@ -696,6 +701,21 @@ export class ChangeNotCommittedError extends Error {
 		this.name = "ChangeNotCommittedError";
 	}
 }
+
+export class TaskUpdateNotCommittedError extends ChangeNotCommittedError {
+	constructor(
+		readonly task: Task,
+		cause: unknown,
+	) {
+		super(`Task ${task.id} was saved`, cause);
+	}
+}
+
+type BoardMoveIntent = {
+	baseline: ReadonlyMap<string, Task>;
+	movedIds: ReadonlySet<string>;
+	targetMilestone?: string | null;
+};
 
 /** The subject of the commit an operation makes, for example `backlog: Archive decision decision-2`. */
 function contentRecordCommitSubject(kind: ContentRecordKind, operation: ContentRecordOperation, id: string): string {
@@ -2389,6 +2409,7 @@ export class Core {
 		}
 		assertSectionInputsSafe(input);
 		const roles = normalizeTaskRoles(input);
+		const workOptions = normalizeTaskWorkOptions(input.workOptions);
 
 		const requestedStatus = input.status?.trim();
 		const isDraft = requestedStatus?.toLowerCase() === "draft";
@@ -2455,6 +2476,7 @@ export class Core {
 				assignee: resolvedAssignees,
 				...roles,
 				labels: normalizedLabels,
+				...(workOptions?.length && { workOptions }),
 				dependencies: normalizedDependencies,
 				references: normalizedReferences,
 				documentation: normalizedDocumentation,
@@ -2490,7 +2512,10 @@ export class Core {
 		const autoCommitEnabled = await this.shouldAutoCommit(autoCommit);
 
 		const write = await this.withCreateLock(async (): Promise<CreatedTaskWrite> => {
-			if (task.parentTaskId) task.parentTaskId = await this.resolveParentTaskIdForCreate(task.parentTaskId);
+			const parent = task.parentTaskId ? await this.resolveParentTaskForCreate(task.parentTaskId) : undefined;
+			if (parent) task.parentTaskId = parent.id;
+			const catalog = (await this.fs.loadConfig({ useCache: false }))?.boardProjects ?? [];
+			task.projectKey = resolveTaskProject(catalog, input.projectKey, { parent, required: !isDraft });
 			task.id = await this.generateNextId(entityType, isDraft ? undefined : task.parentTaskId);
 			// Validated inside the create lock, against the allocated identity: a record can hold a
 			// dangling dependency on exactly this not-yet-existing ID, so materializing it with a
@@ -2541,11 +2566,14 @@ export class Core {
 		if (task.status.trim().toLowerCase() === "draft") {
 			throw new Error("UUID task creation does not support drafts or status Draft.");
 		}
+		const catalog = (await this.fs.loadConfig({ useCache: false }))?.boardProjects ?? [];
+		task.projectKey = resolveTaskProject(catalog, input.projectKey, { required: true });
 		if ([...task.dependencies, ...(task.references ?? []), ...(task.documentation ?? [])].some(isUuidTaskReference)) {
 			throw new Error("UUID tasks cannot link to unpublished UUID cards in task fields.");
 		}
 
 		task.id = `TASK-${randomUUID()}`;
+		task.taskGeneration = randomUUID();
 		task.dependencies = await this.resolveCreateDependencies(task);
 		if (task.dependencies.some((id) => !isNumericTaskId(id) || extractAnyPrefix(id) !== "task")) {
 			throw new Error("UUID task dependencies must name existing numeric TASK IDs, not drafts or legacy IDs.");
@@ -2559,7 +2587,7 @@ export class Core {
 	 * Resolve `--parent` against the working copy, the same corpus the parent filter and task reads
 	 * use, so one ID cannot be an acceptable parent for a child that no task command can then show.
 	 */
-	private async resolveParentTaskIdForCreate(parentTaskId: string): Promise<string> {
+	private async resolveParentTaskForCreate(parentTaskId: string): Promise<Task> {
 		const parentTask = await this.loadTaskById(parentTaskId, { includeCrossBranch: false });
 		if (!parentTask) {
 			const config = await this.fs.loadConfig();
@@ -2568,10 +2596,24 @@ export class Core {
 				`Parent task ${canonicalParent} not found. ${LOCAL_TASK_LOOKUP_HINT} Use an existing task ID with --parent; use --milestone to assign a task to a milestone.`,
 			);
 		}
-		return parentTask.id;
+		return parentTask;
+	}
+
+	private async requireProjectForPublication(
+		task: Task,
+		requestedKey: unknown = task.projectKey,
+		preserveLegacyKey = false,
+	): Promise<void> {
+		const catalog = (await this.fs.loadConfig({ useCache: false }))?.boardProjects ?? [];
+		if (preserveLegacyKey && catalog.length === 0 && requestedKey === task.projectKey && task.projectKey !== undefined)
+			return;
+		const parent =
+			catalog.length > 0 && task.parentTaskId ? await this.resolveParentTaskForCreate(task.parentTaskId) : undefined;
+		task.projectKey = resolveTaskProject(catalog, requestedKey, { parent, required: true });
 	}
 
 	async createTask(task: Task, autoCommit?: boolean): Promise<string> {
+		await this.requireProjectForPublication(task);
 		if (!task.status) {
 			const config = await this.fs.loadConfig();
 			task.status = config?.defaultStatus || FALLBACK_STATUS;
@@ -2606,15 +2648,27 @@ export class Core {
 	 * object the caller holds, so an archived task cannot be written through this method either.
 	 */
 	async updateTask(task: Task, autoCommit?: boolean): Promise<string> {
+		return await this.fs.withTaskLock(task, () => this.persistTaskUpdate(task, autoCommit));
+	}
+
+	private async persistTaskUpdate(task: Task, autoCommit?: boolean, functionalSummary?: string): Promise<string> {
 		normalizeAssignee(task);
 
 		// The stored record also tells whether the status changed, for the status callback.
 		const originalTask = await this.loadStoredTaskForWrite(task.id);
+		if (originalTask?.projectKey !== undefined) {
+			if (task.projectKey !== undefined && task.projectKey !== originalTask.projectKey) {
+				throw new TaskProjectError("An assigned board project cannot be changed.");
+			}
+			task.projectKey = originalTask.projectKey;
+		} else if (task.projectKey !== undefined) {
+			await this.requireProjectForPublication(task);
+		}
 		const oldStatus = originalTask?.status ?? "";
 		const newStatus = task.status ?? "";
 		const statusChanged = oldStatus !== newStatus;
 
-		if (hasUpdatedDateRelevantChanges(originalTask, task)) {
+		if (functionalSummary !== undefined || hasUpdatedDateRelevantChanges(originalTask, task)) {
 			task.updatedDate = formatUtcTimestamp();
 		} else if (originalTask?.updatedDate) {
 			task.updatedDate = originalTask.updatedDate;
@@ -2623,18 +2677,18 @@ export class Core {
 		}
 
 		const previousPath = task.filePath;
-		const filePath = await this.fs.saveTask(task);
-		if (await this.shouldAutoCommit(autoCommit)) {
-			if (previousPath && previousPath !== filePath) {
-				try {
+		const filePath = await this.fs.saveTask(task, undefined, { functionalSummary });
+		try {
+			if (await this.shouldAutoCommit(autoCommit)) {
+				if (previousPath && previousPath !== filePath) {
 					const paths = await this.stageTaskEdit(filePath, previousPath);
 					await this.git.commitFiles(`Update task ${task.id}`, paths);
-				} catch (error) {
-					throw new ChangeNotCommittedError(`Task ${task.id} was renamed`, error);
+				} else {
+					await this.git.addAndCommitTaskFile(task.id, filePath, "update");
 				}
-			} else {
-				await this.git.addAndCommitTaskFile(task.id, filePath, "update");
 			}
+		} catch (error) {
+			throw new TaskUpdateNotCommittedError(task, error);
 		}
 
 		// Fire status change callback if status changed
@@ -2651,6 +2705,12 @@ export class Core {
 		statusResolver: (status: string) => Promise<string>,
 	): Promise<{ task: Task; mutated: boolean }> {
 		assertTaskRevision(task, input.expectedRevision);
+		if (
+			input.functionalSummary !== undefined &&
+			(task.status.trim().toLowerCase() === "draft" || input.status?.trim().toLowerCase() === "draft")
+		) {
+			throw new Error("Functional summaries can only be recorded on an existing non-draft task.");
+		}
 		assertSectionInputsSafe(input);
 		if (
 			input.acceptanceCriteria !== undefined ||
@@ -2669,6 +2729,25 @@ export class Core {
 		}
 		const roles = normalizeTaskRoles(input);
 		let mutated = false;
+		const workOptions = normalizeTaskWorkOptions(input.workOptions);
+		// An explicit clear also removes legacy keys which have no recognized values in the model.
+		const clearsLegacyWorkOptions =
+			workOptions?.length === 0 &&
+			!task.workOptions?.length &&
+			task.filePath &&
+			Object.hasOwn(parseMarkdown(await this.fs.readProjectFileText(task.filePath)).frontmatter, "work_options");
+		if (
+			workOptions !== undefined &&
+			(clearsLegacyWorkOptions || !stringArraysEqual(task.workOptions ?? [], workOptions))
+		) {
+			task.workOptions = workOptions.length ? workOptions : undefined;
+			mutated = true;
+		}
+		if (input.projectKey !== undefined && task.projectKey !== input.projectKey) {
+			if (task.projectKey !== undefined) throw new TaskProjectError("An assigned board project cannot be changed.");
+			await this.requireProjectForPublication(task, input.projectKey);
+			mutated = true;
+		}
 		const jira = normalizeJiraSnapshotUpdate(input);
 		if (jira) {
 			if (extractAnyPrefix(task.id)?.toLowerCase() === "draft") {
@@ -3352,15 +3431,17 @@ export class Core {
 				throw new Error(`Task not found: ${taskId}`);
 			}
 
+			const summary =
+				input.functionalSummary === undefined ? undefined : normalizeFunctionalSummary(input.functionalSummary);
 			const { mutated } = await this.applyTaskUpdateInput(current, input, async (status) =>
 				this.requireCanonicalStatus(status),
 			);
 
-			if (!mutated) {
+			if (!mutated && summary === undefined) {
 				return current;
 			}
 
-			await this.updateTask(current, autoCommit);
+			await this.persistTaskUpdate(current, autoCommit, summary);
 			return current;
 		});
 	}
@@ -3478,6 +3559,7 @@ export class Core {
 			});
 
 			const { promotedTask, savedPath } = await this.withCreateLock(async () => {
+				await this.requireProjectForPublication(draft, undefined, true);
 				const newTaskId = await this.generateNextId(EntityType.Task, draft.parentTaskId);
 				// Same guard as creation: a stored dangling reference can name exactly this allocated
 				// ID, so the record's dependencies are re-validated against its final identity. Only
@@ -3532,6 +3614,9 @@ export class Core {
 		autoCommit?: boolean,
 		options: TaskReadOptions = {},
 	): Promise<TaskEditResult> {
+		if (input.functionalSummary !== undefined) {
+			throw new Error("Functional summaries cannot be recorded while demoting a task.");
+		}
 		// Editing a task into the Draft status vacates its ID just as `task demote` does, so it
 		// runs the same cleanup rather than leaving dependents pointing at the freed ID.
 		return await this.withVacatedIdCleanup(task, task.id, async (cleanup) => {
@@ -3617,15 +3702,10 @@ export class Core {
 	 * Failures are logged but don't block the status change.
 	 */
 	private async executeStatusChangeCallback(task: Task, oldStatus: string, newStatus: string): Promise<void> {
-		const config = await this.fs.loadConfig();
-
-		// Per-task callback takes precedence over global config
-		const callbackCommand = task.onStatusChange ?? config?.onStatusChange;
-		if (!callbackCommand) {
-			return;
-		}
-
 		try {
+			const config = await this.fs.loadConfig();
+			const callbackCommand = task.onStatusChange ?? config?.onStatusChange;
+			if (!callbackCommand) return;
 			const result = await executeStatusCallback({
 				command: callbackCommand,
 				taskId: task.id,
@@ -3675,32 +3755,93 @@ export class Core {
 		return paths;
 	}
 
-	private async writeTasksBulk(tasks: Task[]): Promise<Array<{ filePath: string; previousPath?: string }>> {
-		const writes: Array<{ filePath: string; previousPath?: string }> = [];
-		const updateAll = async () => {
-			for (const task of tasks) {
-				const previousPath = task.filePath;
-				const filePath = await this.updateTask(task, false);
-				writes.push({ filePath, previousPath });
-				// Keep an in-process ContentStore serving what was just written: without this the
-				// server, MCP and TUI keep reading the pre-write copy until a watcher refresh lands.
-				this.contentStore?.upsertTask({ ...task, filePath });
-			}
-		};
-		if (this.contentStore) await this.contentStore.batchTaskUpdates(updateAll);
-		else await updateAll();
-		return writes;
+	async updateTasksBulk(tasks: Task[], commitMessage?: string, autoCommit?: boolean): Promise<void> {
+		const result = await this.applyTaskBatch(tasks, commitMessage, autoCommit);
+		if (result.failure) throw result.failure.error;
+		if (result.lockWarning) throw new Error(result.lockWarning);
+		if (result.commitWarning) throw result.commitWarning;
 	}
 
-	async updateTasksBulk(tasks: Task[], commitMessage?: string, autoCommit?: boolean): Promise<void> {
-		const writes = await this.fs.withTaskLocks(tasks, async () => await this.writeTasksBulk(tasks));
-		if (writes.length > 0 && (await this.shouldAutoCommit(autoCommit))) {
-			const paths: string[] = [];
-			for (const { filePath, previousPath } of writes) {
-				paths.push(...(await this.stageTaskEdit(filePath, previousPath)));
+	private async applyTaskBatch(tasks: Task[], commitMessage?: string, autoCommit?: boolean, move?: BoardMoveIntent) {
+		const writes: Array<{ filePath: string; previousPath?: string }> = [];
+		const changedTasks: Task[] = [];
+		const actual = new Map<string, Task>();
+		const failures: Array<{ taskId: string; reason: string }> = [];
+		const releaseFailures: string[] = [];
+		const failure = await this.fs.withTaskLocks(
+			tasks,
+			async () => {
+				const current = await this.loadWorkingCopyTaskIndex();
+				const merged = tasks.map((task) => {
+					const resolved = current.resolveForMutation(task.id);
+					if (resolved.status === "ambiguous") throw new AmbiguousTaskIdError(task.id, resolved.candidates);
+					if (resolved.status === "archived") throw new TaskArchivedError(task.id);
+					if (resolved.status !== "found") throw new Error(`Task not found: ${task.id}`);
+					const stored = resolved.task;
+					actual.set(task.id, stored);
+					if (!move) {
+						assertTaskRevision(stored, task.revision);
+						return task;
+					}
+					const moving = move.movedIds.has(task.id);
+					const status = moving ? task.status : stored.status;
+					const milestone =
+						moving && move.targetMilestone !== undefined
+							? normalizeTargetMilestone(move.targetMilestone)
+							: stored.milestone;
+					const ordinal = task.ordinal !== move.baseline.get(task.id)?.ordinal ? task.ordinal : stored.ordinal;
+					return status === stored.status && milestone === stored.milestone && ordinal === stored.ordinal
+						? null
+						: { ...stored, status, ordinal, milestone };
+				});
+				const updateAll = async () => {
+					for (const [index, task] of merged.entries()) {
+						if (!task) continue;
+						const previousPath = task.filePath;
+						let filePath: string;
+						try {
+							filePath = await this.persistTaskUpdate(task, false);
+						} catch (error) {
+							failures.push({
+								taskId: task.id,
+								reason: `Not saved: ${error instanceof Error ? error.message : String(error)}`,
+							});
+							for (const pending of merged.slice(index + 1)) {
+								if (pending)
+									failures.push({ taskId: pending.id, reason: "Not attempted after an earlier write failed." });
+							}
+							return { error };
+						}
+						writes.push({ filePath, previousPath });
+						const saved = { ...task, filePath };
+						changedTasks.push(saved);
+						actual.set(task.id, saved);
+						this.contentStore?.upsertTask(saved);
+					}
+				};
+				return this.contentStore ? await this.contentStore.batchTaskUpdates(updateAll) : await updateAll();
+			},
+			(taskId, error) => {
+				console.error(`Failed to release task lock for ${taskId}:`, error);
+				releaseFailures.push(taskId);
+			},
+		);
+		const lockWarning =
+			releaseFailures.length > 0
+				? `Could not release the task lock for ${releaseFailures.join(", ")}. Check the saved results and resolve the lock before retrying.`
+				: undefined;
+		let commitWarning: ChangeNotCommittedError | undefined;
+		try {
+			if (!failure && !lockWarning && writes.length > 0 && (await this.shouldAutoCommit(autoCommit))) {
+				const paths: string[] = [];
+				for (const { filePath, previousPath } of writes)
+					paths.push(...(await this.stageTaskEdit(filePath, previousPath)));
+				await this.git.commitFiles(commitMessage || `Update ${writes.length} tasks`, paths);
 			}
-			await this.git.commitFiles(commitMessage || `Update ${tasks.length} tasks`, paths);
+		} catch (error) {
+			commitWarning = new ChangeNotCommittedError(`Saved ${writes.length} task file(s)`, error);
 		}
+		return { changedTasks, actual, failures, failure, commitWarning, lockWarning };
 	}
 
 	/**
@@ -3712,7 +3853,7 @@ export class Core {
 	 * `task: null` with no error, because a gap means different things to different callers.
 	 *
 	 * The failure semantics stay with the callers on purpose: {@link reorderTask} raises the first
-	 * problem and writes all or nothing, while {@link moveTasksToStatus} reports problems per task and
+	 * validation problem before writing, while {@link moveTasksToStatus} reports problems per task and
 	 * moves the tasks that did resolve.
 	 */
 	private async resolveTasksForBoardMove(taskIds: readonly string[]): Promise<{
@@ -3754,7 +3895,7 @@ export class Core {
 		commitMessage?: string;
 		autoCommit?: boolean;
 		defaultStep?: number;
-	}): Promise<{ updatedTask: Task; changedTasks: Task[] }> {
+	}) {
 		const taskId = normalizeTaskId(String(params.taskId || "").trim());
 		const targetStatus = String(params.targetStatus || "").trim();
 		const orderedTaskIds = params.orderedTaskIds.map((id) => normalizeTaskId(String(id || "").trim())).filter(Boolean);
@@ -3850,16 +3991,21 @@ export class Core {
 			);
 		});
 
-		if (changedTasks.length > 0) {
-			await this.updateTasksBulk(
-				changedTasks,
-				params.commitMessage ?? `Reorder tasks in ${targetStatus}`,
-				params.autoCommit,
-			);
-		}
-
-		const updatedTask = updatesMap.get(taskId) ?? updatedMoved;
-		return { updatedTask, changedTasks };
+		const candidates = new Map(changedTasks.map((task) => [task.id, task]));
+		candidates.set(updatedMoved.id, updatesMap.get(updatedMoved.id) ?? updatedMoved);
+		const result = await this.applyTaskBatch(
+			[...candidates.values()],
+			params.commitMessage ?? `Reorder tasks in ${targetStatus}`,
+			params.autoCommit,
+			{ baseline: originalMap, movedIds: new Set([updatedMoved.id]), targetMilestone: params.targetMilestone },
+		);
+		return {
+			updatedTask: result.actual.get(updatedMoved.id) ?? movedTask,
+			changedTasks: result.changedTasks,
+			failures: result.failures,
+			commitWarning: result.commitWarning?.message,
+			lockWarning: result.lockWarning,
+		};
 	}
 
 	/**
@@ -3876,7 +4022,13 @@ export class Core {
 		commitMessage?: string;
 		autoCommit?: boolean;
 		defaultStep?: number;
-	}): Promise<{ movedTasks: Task[]; changedTasks: Task[]; failures: Array<{ taskId: string; reason: string }> }> {
+	}): Promise<{
+		movedTasks: Task[];
+		changedTasks: Task[];
+		failures: Array<{ taskId: string; reason: string }>;
+		commitWarning?: string;
+		lockWarning?: string;
+	}> {
 		const targetStatus = String(params.targetStatus || "").trim();
 		if (!targetStatus) throw new Error("targetStatus is required");
 		const defaultStep = params.defaultStep ?? DEFAULT_ORDINAL_STEP;
@@ -4072,15 +4224,30 @@ export class Core {
 		// copy of a task the board treats as read-only. It keeps its file untouched on its own branch.
 		changedTasks = changedTasks.filter((task) => !task.branch);
 
-		if (changedTasks.length > 0) {
-			await this.updateTasksBulk(
-				changedTasks,
-				params.commitMessage ?? `Move ${changedTasks.length} tasks to ${targetStatus}`,
-				params.autoCommit,
-			);
-		}
-
-		return { movedTasks, changedTasks, failures };
+		// Persist the requested moves before incidental ordinal updates to their neighbors.
+		const candidates = new Map(movedTasks.map((task) => [task.id, task]));
+		for (const task of changedTasks) if (!candidates.has(task.id)) candidates.set(task.id, task);
+		const result = await this.applyTaskBatch(
+			[...candidates.values()],
+			params.commitMessage ?? `Move ${movedTasks.length} tasks to ${targetStatus}`,
+			params.autoCommit,
+			{
+				baseline: new Map([...store.getTasks(), ...tasksToMove].map((task) => [task.id, task])),
+				movedIds,
+				targetMilestone: params.targetMilestone,
+			},
+		);
+		const failed = new Set(result.failures.map(({ taskId }) => taskId));
+		return {
+			movedTasks: movedTasks.flatMap(({ id }) => {
+				const saved = result.actual.get(id);
+				return saved && !failed.has(id) ? [saved] : [];
+			}),
+			changedTasks: result.changedTasks,
+			failures: [...failures, ...result.failures],
+			...(result.commitWarning && { commitWarning: result.commitWarning.message }),
+			...(result.lockWarning && { lockWarning: result.lockWarning }),
+		};
 	}
 
 	/**
@@ -4092,10 +4259,11 @@ export class Core {
 		fromPath: string,
 		toPath: string,
 		destinationTaken: () => RecordRefusedError,
+		preserveGeneration = false,
 	): Promise<void> {
 		await mkdir(dirname(toPath), { recursive: true });
 		try {
-			await moveWithoutReplacing(fromPath, toPath);
+			await moveWithoutReplacing(fromPath, toPath, { preserveGeneration });
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			throw destinationTaken();
@@ -4116,6 +4284,7 @@ export class Core {
 			fromPath,
 			toPath,
 			() => new TaskFileExistsError(task.id, isCompleted ? "completed" : "archive", basename(fromPath)),
+			true,
 		);
 		this.contentStore?.transitionTask(task.id, { ...task, filePath: toPath, source: "archived" });
 
@@ -4265,6 +4434,7 @@ export class Core {
 					fromPath,
 					toPath,
 					() => new TaskFileExistsError(current.id, "restore", basename(toPath)),
+					true,
 				);
 				this.contentStore?.transitionTask(current.id, { ...current, filePath: toPath, source: "local" });
 
@@ -4672,7 +4842,13 @@ export class Core {
 		});
 	}
 
-	async promoteDraft(draftId: string, autoCommit?: boolean): Promise<boolean> {
+	async promoteDraft(
+		draftId: string,
+		autoCommit?: boolean,
+		projectKey?: string,
+		workOptions?: TaskCreateInput["workOptions"],
+	): Promise<boolean> {
+		const replacement = normalizeTaskWorkOptions(workOptions);
 		// Whole-file operation: filename binding decides which file is promoted, so resolution
 		// goes through the file resolver and frontmatter equivalence is not required.
 		const sourcePath = await this.fs.resolveDraftFilePath(draftId);
@@ -4690,6 +4866,10 @@ export class Core {
 			const moved = await this.withCreateLock(async () => {
 				const draft = await this.fs.loadDraftFromFile(sourcePath);
 				if (!draft) return null;
+				if (projectKey !== undefined && draft.projectKey !== undefined && projectKey !== draft.projectKey) {
+					throw new TaskProjectError("An assigned board project cannot be changed.");
+				}
+				await this.requireProjectForPublication(draft, projectKey, true);
 
 				const config = await this.fs.loadConfig();
 				const newTaskId = await this.generateNextId(EntityType.Task, draft.parentTaskId);
@@ -4700,6 +4880,7 @@ export class Core {
 
 				const promotedTask: Task = {
 					...draft,
+					...(replacement !== undefined && { workOptions: replacement.length ? replacement : undefined }),
 					id: newTaskId,
 					status: promotedStatus,
 					// The path must be cleared so the save writes a new file. Left set, the save would take
@@ -5228,14 +5409,12 @@ export class Core {
 					}
 					return linked;
 				}
-				const saveQuestion = (updated: TaskQuestion) =>
-					this.updateTask(
-						{
-							...task,
-							questions: task.questions?.map((q) => (q.index === index ? updated : q)),
-						},
-						false,
-					);
+				const saveQuestion = async (updated: TaskQuestion) => {
+					const next = { ...task, questions: task.questions?.map((q) => (q.index === index ? updated : q)) };
+					const path = await this.persistTaskUpdate(next, false);
+					Object.assign(task, next);
+					return path;
+				};
 				const pending = question.pendingDecisionId ? await this.getDecision(question.pendingDecisionId) : null;
 				const commit = await this.shouldAutoCommit(autoCommit);
 				let decision: Decision;

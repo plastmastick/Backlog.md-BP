@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
 	lstat,
@@ -15,9 +15,9 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import lockfile from "proper-lockfile";
-import { isMap, isScalar, parseDocument as parseYamlDocument } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, parseDocument as parseYamlDocument } from "yaml";
 import { DEFAULT_DIRECTORIES, DEFAULT_FILES, DEFAULT_STATUSES, FALLBACK_STATUS } from "../constants/index.ts";
-import { parseBoardStatusGroups } from "../core/config-schema.ts";
+import { parseBoardProjects, parseBoardStatusGroups } from "../core/config-schema.ts";
 import { installFileNoReplace } from "../core/duplicate-task-repair.ts";
 import { findMilestoneRestoreConflict } from "../core/milestone-lifecycle.ts";
 import { attachMutationState } from "../core/mutation-state.ts";
@@ -26,6 +26,7 @@ import { updateDecisionFrontmatter } from "../markdown/frontmatter.ts";
 import {
 	parseDecision,
 	parseDocument,
+	parseMarkdown,
 	parseMilestone,
 	parseTask,
 	TaskDependenciesParseError,
@@ -49,6 +50,7 @@ import {
 	resolveBacklogDirectory,
 	resolveBacklogDirectoryFromRootConfig,
 } from "../utils/backlog-directory.ts";
+import { readParticipantRoles, readTaskTypeColors } from "../utils/board-metadata.ts";
 import { normalizeBrowserHostname } from "../utils/browser-host.ts";
 import { decisionIdKey, decisionIdsEqual, findDecisionById } from "../utils/decision-id.ts";
 import {
@@ -73,6 +75,8 @@ import {
 	idForFilename,
 	normalizeId,
 } from "../utils/prefix-config.ts";
+import { newTaskActivity } from "../utils/task-activity.ts";
+import { legacyTaskGeneration, readTaskGeneration } from "../utils/task-generation.ts";
 import { withoutVacatedTaskLinks } from "../utils/task-links.ts";
 import {
 	AmbiguousTaskIdError,
@@ -85,7 +89,7 @@ import {
 	normalizeTaskIdentity,
 	taskIdsEqual,
 } from "../utils/task-path.ts";
-import { getTaskRevision } from "../utils/task-revision.ts";
+import { assertTaskRevision, getTaskRevision, TaskChangedError } from "../utils/task-revision.ts";
 import { sortByTaskId } from "../utils/task-sorting.ts";
 import { normalizeStoredTimestamp } from "../utils/utc-timestamp.ts";
 import { serializeConfig } from "./config-serialization.ts";
@@ -752,14 +756,24 @@ export class FileSystem {
 		return error instanceof Error ? error : new Error(String(error));
 	}
 
-	private toTaskLockError(error: unknown, taskId: string): Error {
+	private toTaskLockError(error: unknown, taskId: string, acquiringLockDir?: string): Error {
 		if (isTaskLockError(error)) {
 			return error;
 		}
 
-		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		const failure = error as NodeJS.ErrnoException | undefined;
+		const code = failure?.code;
 		if (code === "ELOCKED") {
 			return taskLockError(taskLockErrorMessage(taskId), error);
+		}
+		// During acquisition, proper-lockfile propagates rmdir errors from stale-lock recovery.
+		if (
+			acquiringLockDir !== undefined &&
+			code === "ENOTEMPTY" &&
+			failure?.syscall === "rmdir" &&
+			failure.path === acquiringLockDir
+		) {
+			return taskLockError(`Edit failed: the stale task lock for ${taskId} is not empty and was left in place.`, error);
 		}
 		if (code === "ENOENT") {
 			// The file was moved or removed between loading the snapshot and locking it.
@@ -846,12 +860,16 @@ export class FileSystem {
 	 * an edit protects one file, so sibling worktrees editing their own copy of a task must
 	 * not fail each other.
 	 */
-	async withTaskLock<T>(task: Pick<Task, "id" | "filePath">, fn: () => Promise<T>): Promise<T> {
+	async withTaskLock<T>(
+		task: Pick<Task, "id" | "filePath">,
+		fn: () => Promise<T>,
+		onReleaseError?: (error: unknown) => void,
+	): Promise<T> {
 		const filePath = task.filePath?.trim();
 		if (!filePath) {
 			throw new Error(`Cannot lock task ${task.id} for editing without its file path.`);
 		}
-		return await this.withEntityLock("task", task.id, fn, filePath);
+		return await this.withEntityLock("task", task.id, fn, filePath, onReleaseError);
 	}
 
 	/**
@@ -885,6 +903,7 @@ export class FileSystem {
 		entityId: string,
 		fn: () => Promise<T>,
 		filePath?: string,
+		onReleaseError?: (error: unknown) => void,
 	): Promise<T> {
 		const lockKey = entityId
 			.trim()
@@ -900,8 +919,10 @@ export class FileSystem {
 			filePath,
 			join(await this.getBacklogDir(), ".locks", lockName),
 			{ staleMs: DEFAULT_CREATE_LOCK_STALE_MS, retries: 0, retryDelayMs: 0 },
-			(error) => this.toTaskLockError(error, entityId),
+			(error, acquiringLockDir) =>
+				this.toTaskLockError(error, entityId, scope === "task" ? acquiringLockDir : undefined),
 			fn,
+			onReleaseError,
 		);
 	}
 
@@ -911,7 +932,11 @@ export class FileSystem {
 	 * on disk. Sorting also keeps multi-task operations from acquiring the same locks in opposite
 	 * orders and deadlocking each other.
 	 */
-	async withTaskLocks<T>(tasks: Array<Pick<Task, "id" | "filePath">>, fn: () => Promise<T>): Promise<T> {
+	async withTaskLocks<T>(
+		tasks: Array<Pick<Task, "id" | "filePath">>,
+		fn: () => Promise<T>,
+		onReleaseError?: (taskId: string, error: unknown) => void,
+	): Promise<T> {
 		const uniqueTasks = Array.from(new Map(tasks.map((task) => [task.id.trim().toLowerCase(), task])).values()).sort(
 			(left, right) => left.id.localeCompare(right.id),
 		);
@@ -919,7 +944,11 @@ export class FileSystem {
 		const acquire = async (index: number): Promise<T> => {
 			const task = uniqueTasks[index];
 			if (!task) return await fn();
-			return await this.withTaskLock(task, async () => await acquire(index + 1));
+			return await this.withTaskLock(
+				task,
+				async () => await acquire(index + 1),
+				onReleaseError && ((error) => onReleaseError(task.id, error)),
+			);
 		};
 
 		return await acquire(0);
@@ -944,12 +973,13 @@ export class FileSystem {
 		existingTarget: string | undefined,
 		lockDir: string,
 		settings: LockAttemptSettings,
-		toError: (error: unknown) => Error,
+		toError: (error: unknown, acquiringLockDir?: string) => Error,
 		fn: () => Promise<T>,
+		onReleaseError?: (error: unknown) => void,
 	): Promise<T> {
 		await mkdir(dirname(lockDir), { recursive: true });
 
-		let release: (() => Promise<void>) | undefined;
+		let release: () => Promise<void>;
 		try {
 			// Without an existing target, proper-lockfile can use the per-ID lock directory itself as its registry key.
 			release = await lockfile.lock(existingTarget ?? lockDir, {
@@ -965,27 +995,27 @@ export class FileSystem {
 				},
 			});
 		} catch (error) {
-			throw toError(error);
+			throw toError(error, lockDir);
 		}
 
+		let result: T;
 		try {
-			const result = await fn();
-			try {
-				await release?.();
-			} catch (error) {
-				throw toError(error);
-			}
-			return result;
+			result = await fn();
 		} catch (error) {
-			if (release) {
-				try {
-					await release();
-				} catch {
-					// Preserve the original operation error if lock cleanup also fails.
-				}
+			try {
+				await release();
+			} catch (releaseError) {
+				onReleaseError?.(releaseError);
 			}
 			throw error;
 		}
+		try {
+			await release();
+		} catch (error) {
+			if (!onReleaseError) throw toError(error);
+			onReleaseError(error);
+		}
+		return result;
 	}
 
 	// Task operations
@@ -1019,7 +1049,7 @@ export class FileSystem {
 	}
 
 	// Promotion supplies draft content separately because its destination must be created as new.
-	async saveTask(task: Task, draftContent?: string): Promise<string> {
+	async saveTask(task: Task, draftContent?: string, edit?: { functionalSummary?: string }): Promise<string> {
 		const { id: taskId, filePath: namedPath, loadedFromPath } = await this.resolveTaskWriteTarget(task);
 		const prefix = extractAnyPrefix(taskId) ?? "task";
 		let existingTask: Task | null = null;
@@ -1030,9 +1060,13 @@ export class FileSystem {
 				originalContent ??= await Bun.file(loadedFromPath).text();
 				existingTask = parseTask(originalContent);
 			} catch (error) {
-				if (error instanceof TaskDependenciesParseError) throw error;
+				if (edit || error instanceof TaskDependenciesParseError) throw error;
 				existingTask = null;
 			}
+		}
+		if (edit && task.revision !== undefined) {
+			if (!existingTask) throw new TaskChangedError(task.id);
+			assertTaskRevision(existingTask, task.revision);
 		}
 
 		const persistedTaskId = existingTask?.id && taskIdsEqual(existingTask.id, task.id) ? existingTask.id : taskId;
@@ -1052,24 +1086,65 @@ export class FileSystem {
 		} else if (existingTask && existingTask.status.toLowerCase() !== task.status.toLowerCase()) {
 			statusHistory = appendStageEntry(task.status, existingTask.statusHistory);
 		}
+		const activity =
+			existingTask &&
+			existingTask.status.trim().toLowerCase() !== "draft" &&
+			task.status.trim().toLowerCase() !== "draft"
+				? newTaskActivity(existingTask, task, edit?.functionalSummary)
+				: [];
+		if (activity.length && !existingTask?.activityHistory && originalContent) {
+			const raw = parseMarkdown(originalContent).frontmatter.activity_history;
+			if (raw !== undefined && !(Array.isArray(raw) && raw.length === 0)) {
+				throw new Error(`Cannot append to invalid activity_history in task ${task.id}.`);
+			}
+		}
+		const activityHistory = activity.length ? [...(existingTask?.activityHistory ?? []), ...activity] : undefined;
+		const taskGeneration = await this.taskGenerationForWrite(
+			loadedFromPath,
+			originalContent,
+			existingTask?.taskGeneration,
+		);
 		normalizeRecordTimestamps(task);
 		// Normalize new task IDs before serialization, but preserve existing file identity on updates.
 		const normalizedTask = {
 			...task,
 			id: persistedTaskId,
+			taskGeneration,
 			parentTaskId: persistedParentTaskId,
 			statusHistory,
+			activityHistory,
 		};
-		const content = serializeTask(normalizedTask, originalContent);
+		const content = serializeTask(normalizedTask, originalContent, { previousTask: existingTask ?? undefined });
 		const titleChanged = existingTask && existingTask.title !== task.title;
 		const filepath = loadedFromPath && !titleChanged ? loadedFromPath : namedPath;
 		await this.writeRecordFile(filepath, content, loadedFromPath, { atomic: true });
+		task.taskGeneration = taskGeneration;
 		if (loadedFromPath) task.filePath = filepath;
 		const persistedHistory = statusHistory ?? existingTask?.statusHistory;
 		if (persistedHistory) task.statusHistory = persistedHistory;
 		else delete task.statusHistory;
+		const persistedActivity =
+			activityHistory ??
+			existingTask?.activityHistory ??
+			(!loadedFromPath && draftContent ? task.activityHistory : undefined);
+		if (persistedActivity) task.activityHistory = persistedActivity;
+		else delete task.activityHistory;
 		task.revision = getTaskRevision(content);
 		return filepath;
+	}
+
+	private async taskGenerationForWrite(
+		path: string | undefined,
+		source: string | undefined,
+		existing?: string,
+	): Promise<string> {
+		if (existing) return existing;
+		if (path) return legacyTaskGeneration(await stat(path, { bigint: true })) ?? randomUUID();
+		if (source) {
+			const stored = readTaskGeneration(parseMarkdown(source).frontmatter.task_generation);
+			if (stored) return stored;
+		}
+		return randomUUID();
 	}
 
 	/**
@@ -1517,13 +1592,20 @@ export class FileSystem {
 		const originalFile = loadedFromPath ? Bun.file(loadedFromPath) : undefined;
 		const originalContent =
 			demotedTaskContent ?? ((await originalFile?.exists()) ? await originalFile?.text() : undefined);
+		const taskGeneration = await this.taskGenerationForWrite(
+			loadedFromPath,
+			originalContent,
+			originalContent ? readTaskGeneration(parseMarkdown(originalContent).frontmatter.task_generation) : undefined,
+		);
 		normalizeRecordTimestamps(task);
 		// Normalize the draft ID to uppercase before serialization
-		const content = serializeTask({ ...task, id: draftId, statusHistory: undefined }, originalContent, {
+		const content = serializeTask({ ...task, id: draftId, statusHistory: undefined, taskGeneration }, originalContent, {
 			clearStatusHistory: demotedTaskContent !== undefined,
+			previousTask: originalContent && demotedTaskContent === undefined ? parseTask(originalContent) : undefined,
 		});
 
 		await this.writeRecordFile(filepath, content, loadedFromPath);
+		task.taskGeneration = taskGeneration;
 		delete task.statusHistory;
 		task.revision = getTaskRevision(content);
 		return filepath;
@@ -2904,15 +2986,12 @@ ${description || `Milestone: ${title}`}`,
 		const configPath = this.resolvedConfigPath;
 		let content: string;
 		try {
-			// Check if file exists first to avoid hanging on Windows
-			const file = Bun.file(configPath);
-			if (!(await file.exists())) {
-				return null;
-			}
-			content = await file.text();
-		} catch (_error) {
-			return null;
+			await lstat(configPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+			throw error;
 		}
+		content = await readFile(configPath, "utf8");
 
 		// A value Backlog cannot read is reported, not swallowed: callers must not silently
 		// fall back to defaults while the config file says something else.
@@ -2944,6 +3023,9 @@ ${description || `Milestone: ${title}`}`,
 		}
 		if (config.boardStatusGroups !== undefined) {
 			normalizedConfig.boardStatusGroups = parseBoardStatusGroups(config.boardStatusGroups, config.statuses);
+		}
+		if (config.boardProjects !== undefined) {
+			normalizedConfig.boardProjects = parseBoardProjects(config.boardProjects);
 		}
 		let original: string | undefined;
 		try {
@@ -3024,6 +3106,36 @@ ${description || `Milestone: ${title}`}`,
 				// An invalid layout leaves the live board flat; do not change the workflow statuses.
 			}
 		}
+		if (parsedMap.has("board_projects")) {
+			try {
+				if (isMap(document.contents)) {
+					const entries = document.contents.items.filter(({ key }) => isScalar(key) && key.value === "board_projects");
+					if (entries.length > 1) throw new Error("board_projects must appear only once");
+					const value = entries[0]?.value;
+					const catalog = isAlias(value) ? value.resolve(document) : value;
+					if (isSeq(catalog)) {
+						for (const [index, item] of catalog.items.entries()) {
+							const entry = isAlias(item) ? item.resolve(document) : item;
+							if (!isMap(entry)) continue;
+							const keys = new Set();
+							for (const { key } of entry.items) {
+								if (!isScalar(key)) continue;
+								if (keys.has(key.value)) throw new Error(`board_projects[${index}] repeats field ${String(key.value)}`);
+								keys.add(key.value);
+							}
+						}
+					}
+				}
+				config.boardProjects = parseBoardProjects(parsedMap.get("board_projects"));
+			} catch (error) {
+				throw configValueError(
+					this.resolvedConfigPath,
+					"board_projects",
+					(error as Error).message,
+					"Use a list of entries with unique key and code values, or an empty list.",
+				);
+			}
+		}
 		config.decisionStatuses = parseListValue("decision_statuses");
 		config.labels = parseListValue("labels");
 		config.types = parseListValue("types");
@@ -3093,6 +3205,9 @@ ${description || `Milestone: ${title}`}`,
 			defaultReporter: config.defaultReporter,
 			statuses,
 			boardStatusGroups: config.boardStatusGroups,
+			boardProjects: config.boardProjects,
+			taskTypeColors: readTaskTypeColors(config, parsedMap.get("task_type_colors")),
+			participantRoles: readParticipantRoles(parsedMap.get("participant_roles")),
 			decisionStatuses: config.decisionStatuses,
 			labels: config.labels || [],
 			types: config.types,

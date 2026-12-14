@@ -397,6 +397,7 @@ async function mountSingleProjectOverviewTab(ctx: ShellTabContext): Promise<Moun
 				statuses,
 				types,
 				priorities,
+				loadBoardProjects: async () => (await ctx.core.filesystem.loadConfig({ useCache: false }))?.boardProjects,
 				persist: async (input) => {
 					const cfg = await ctx.core.filesystem.loadConfig();
 					return (await ctx.core.createTaskFromInput(input, cfg?.autoCommit ?? false)).task;

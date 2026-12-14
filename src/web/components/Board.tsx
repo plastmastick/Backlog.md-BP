@@ -11,10 +11,12 @@ import {
 } from '../lib/lanes';
 import { collectArchivedMilestoneKeys } from '../utils/milestones';
 import { createStatusResolver, getTerminalStatus } from '../../utils/terminal-status';
-import { resolveTaskById } from '../../utils/task-id';
+import { canonicalTaskId, resolveTaskById } from '../../utils/task-id';
 import { useBrowserAccess } from '../contexts/BrowserAccessContext';
 import { useI18n } from '../contexts/I18nContext';
+import { useBoardCopyKey } from '../contexts/ProjectContext';
 import { type TaskNesting, useSubtaskLevels } from '../lib/task-nesting';
+import { type ColumnSortMode, readColumnSorts, rememberColumnSorts } from '../lib/task-view';
 import MilestoneProgress from './MilestoneProgress';
 import TaskColumn, { COLUMN_ACTION_BUTTON } from './TaskColumn';
 import { BoardLoadingSkeleton } from './BoardLoadingSkeleton';
@@ -74,6 +76,18 @@ const Board: React.FC<BoardProps> = ({
   onCleanup,
 }) => {
   const { apiClient, canWrite } = useBrowserAccess();
+  const copyKey = useBoardCopyKey();
+  const savedSorts = useMemo(() => copyKey ? readColumnSorts(copyKey) : undefined, [copyKey]);
+  const [sortOverride, setSortOverride] = useState<{ copyKey: string; sorts: Map<string, ColumnSortMode> }>();
+  const columnSorts = sortOverride?.copyKey === copyKey ? sortOverride?.sorts : savedSorts;
+  const changeColumnSort = (status: string, mode: ColumnSortMode | null) => {
+    if (!copyKey) return;
+    const sorts = new Map(columnSorts);
+    if (mode === null) sorts.delete(status);
+    else sorts.set(status, mode);
+    setSortOverride({ copyKey, sorts });
+    rememberColumnSorts(copyKey, sorts);
+  };
   const [updateError, setUpdateError] = useState<string | null>(null);
   const { t } = useI18n();
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
@@ -166,9 +180,8 @@ const Board: React.FC<BoardProps> = ({
       .map((resolution) => resolution.task)
       .filter((task): task is Task => task !== undefined);
 
-    // The batch lands in the target column in the order it reads on the board, not in the order
-    // the cards happened to be clicked. Unresolvable IDs stay in the request so the server can
-    // report them per task.
+    // Keep the shared board order, not the presentation sort or the order cards were clicked.
+    // Unresolvable IDs stay in the request so the server can report them per task.
     const boardOrderedStatuses = columns.flatMap(({ status, group }) => group?.stages.map((stage) => stage.status) ?? [status]);
     const orderedTasks = boardOrderedStatuses.flatMap((status) =>
       sortTasksForStatus(selectedTasks.filter((task) => resolveStatus(task.status) === status), status, statuses)
@@ -191,22 +204,32 @@ const Board: React.FC<BoardProps> = ({
       );
     if (landsWhereItAlreadyIs) return;
 
-    const requestTask = selectedTasks[0];
     clearSelection();
     setBatchMoveStatus('');
+    await moveTasks(taskIds, targetStatus, targetMilestone, selectedTasks[0]);
+  };
+
+  const moveTasks = async (taskIds: string[], targetStatus: string, targetMilestone?: string | null, requestTask?: Task) => {
     try {
       const result = await apiClient.moveTasks({
         taskIds,
         targetStatus,
         ...(targetMilestone !== undefined ? { targetMilestone } : {}),
       });
-      setUpdateError(
-        result.failures.length > 0
-          ? `Could not move ${result.failures.length} of ${taskIds.length} tasks. ${result.failures
-              .map((failure) => `${failure.taskId}: ${failure.reason}`)
-              .join(' ')}`
-          : null
-      );
+      const requested = new Set(taskIds.map((id) => canonicalTaskId(id)));
+      const failedMoves = result.failures.filter(({ taskId }) => requested.has(canonicalTaskId(taskId)));
+      const failedOrderUpdates = result.failures.filter(({ taskId }) => !requested.has(canonicalTaskId(taskId)));
+      const describe = ({ taskId, reason }: { taskId: string; reason: string }) => `${taskId}: ${reason}`;
+      setUpdateError([
+        failedMoves.length > 0
+          ? t('board.moveFailedCount', { failed: failedMoves.length, total: requested.size, details: failedMoves.map(describe).join(' ') })
+          : null,
+        failedOrderUpdates.length > 0
+          ? t('board.neighborOrderFailed', { details: failedOrderUpdates.map(describe).join(' ') })
+          : null,
+        result.commitWarning,
+        result.lockWarning,
+      ].filter(Boolean).join(' ') || null);
       // Feed the moved tasks back through the board's own store update, exactly as a single-card
       // reorder does. Reloading every board resource instead remounts the whole view.
       const movedTasks = result.changedTasks ?? result.tasks;
@@ -218,6 +241,14 @@ const Board: React.FC<BoardProps> = ({
     }
   };
 
+  const appendTaskToColumn = (id: string, status: string, targetMilestone?: string | null) => {
+    const resolution = resolveTaskById(tasks, id);
+    const task = resolution.status === 'found' ? resolution.task : undefined;
+    if (task && resolveStatus(task.status) === status &&
+        (targetMilestone === undefined || laneMilestone(task.milestone) === laneMilestone(targetMilestone))) return;
+    void moveTasks([id], status, targetMilestone, task);
+  };
+
   const handleTaskReorder = async (payload: ReorderTaskPayload) => {
     try {
       const requestResolution = resolveTaskById(tasks, payload.taskId);
@@ -226,7 +257,11 @@ const Board: React.FC<BoardProps> = ({
       if (requestTask && onTasksUpdated) {
         onTasksUpdated(result.changedTasks ?? [result.task], requestTask);
       } else if (onRefreshData) await onRefreshData();
-      setUpdateError(null);
+      setUpdateError([
+        ...(result.failures ?? []).map((failure) => `${failure.taskId}: ${failure.reason}`),
+        result.commitWarning,
+        result.lockWarning,
+      ].filter(Boolean).join(' ') || null);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : t('board.failedToReorder'));
     }
@@ -398,7 +433,7 @@ const Board: React.FC<BoardProps> = ({
     // biome-ignore lint/correctness/useExhaustiveDependencies: isLaneCollapsed is a plain render-scope helper; its inputs are listed.
   }, [canWrite, visibleTasks, visibleTasksByLane, collapsedLanes, shouldShowLaneHeaders, openGroupsByLane, columns]);
 
-  const handleQuickCreateTask = async (status: string, title: string, targetMilestone?: string | null) => {
+  const handleQuickCreateTask = async (status: string, title: string, targetMilestone?: string | null, projectKey?: string) => {
     setUpdateError(null);
     try {
       await apiClient.createTask({
@@ -407,6 +442,7 @@ const Board: React.FC<BoardProps> = ({
         assignee: [],
         labels: [],
         dependencies: [],
+        ...(projectKey ? { projectKey } : {}),
         ...(targetMilestone ? { milestone: targetMilestone } : {}),
       });
       await onRefreshData?.();
@@ -418,6 +454,7 @@ const Board: React.FC<BoardProps> = ({
 
   const columnActions = canWrite ? {
     onTaskReorder: handleTaskReorder,
+    onAppendTask: appendTaskToColumn,
     dragSourceStatus,
     dragSourceLane,
     onDragStart: handleColumnDragStart,
@@ -446,6 +483,8 @@ const Board: React.FC<BoardProps> = ({
         hidden={hidden}
         statuses={statuses}
         tasks={getTasksForLane(laneKey, status)}
+        sortMode={columnSorts?.get(status)}
+        onChangeSort={canWrite && copyKey ? (mode) => changeColumnSort(status, mode) : undefined}
         onOpenTask={onOpenTask}
         nesting={nesting}
         subtaskLevels={subtaskLevels}

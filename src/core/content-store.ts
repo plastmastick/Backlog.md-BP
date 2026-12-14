@@ -1434,14 +1434,15 @@ export class ContentStore {
 		const originalSaveDocument = this.filesystem.saveDocument;
 		const originalSaveDecision = this.filesystem.saveDecision;
 
-		this.filesystem.saveTask = (async (task: Task, originalContent?: string): Promise<string> => {
+		this.filesystem.saveTask = async (...args) => {
+			const [task] = args;
 			const owner: PublicationOwner = { root: this.currentRoot() };
 			const previousPath = task.filePath;
-			const result = await originalSaveTask.call(this.filesystem, task, originalContent);
+			const result = await originalSaveTask.apply(this.filesystem, args);
 			const savedTask = { ...normalizeTaskIdentity(parseTask(await Bun.file(result).text())), filePath: result };
 			await this.updateTaskFromDisk(task.id, owner, savedTask, previousPath);
 			return result;
-		}) as FileSystem["saveTask"];
+		};
 
 		this.filesystem.saveDocument = (async (document: Document, subPath = "") => {
 			const owner: PublicationOwner = { root: this.currentRoot() };

@@ -66,6 +66,15 @@ export function parseFrontmatter(
 	return { data: file.data, content: file.content };
 }
 
+/** Parse with the same legacy field preprocessing as the Markdown reader, without rewriting the source. */
+export function parseNormalizedFrontmatter(content: string, dateFields: readonly string[] = []) {
+	const source = normalizeYamlOpeningLine(content).replace(
+		/^---\r?\n([\s\S]*?)\r?\n---/,
+		(_header, fields: string) => `---\n${preprocessFrontmatter(fields)}\n---`,
+	);
+	return parseFrontmatter(source, dateFields);
+}
+
 export class FrontmatterReferenceError extends Error {
 	constructor(id: unknown, reason: string, options?: ErrorOptions) {
 		super(`Cannot save ${id}: ${reason}. Edit the reference or its anchor in the file, then try again.`, options);

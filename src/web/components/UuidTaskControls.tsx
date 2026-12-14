@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
+import { useI18n } from "../contexts/I18nContext";
 import { ApiError, type UuidTaskPublicationResult, type UuidTaskQueueStatus } from "../lib/api";
 import { Button, PlusIcon } from "./ui";
 
@@ -15,10 +16,11 @@ interface Props {
 
 export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueRevision }: Props) {
 	const { apiClient } = useBrowserAccess();
+	const { t } = useI18n();
 	const [status, setStatus] = useState<UuidTaskQueueStatus | null>(null);
-	const [statusError, setStatusError] = useState<string | null>(null);
+	const [statusError, setStatusError] = useState<{ diagnostic: string } | { unavailable: true } | null>(null);
 	const [action, setAction] = useState<SyncAction | null>(null);
-	const [operationError, setOperationError] = useState<string | null>(null);
+	const [operationError, setOperationError] = useState<{ diagnostic: string } | { key: "board.syncReloadFailed" | "board.syncResponseLost" } | null>(null);
 	const [operationResult, setOperationResult] = useState<UuidTaskPublicationResult | null>(null);
 	const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
 	const statusRequest = useRef<AbortController | null>(null);
@@ -43,7 +45,7 @@ export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueR
 		} catch (error) {
 			if (statusRequest.current === request) {
 				setStatus(null);
-				setStatusError(error instanceof ApiError ? error.message : "Не удалось получить состояние синхронизации.");
+				setStatusError(error instanceof ApiError ? { diagnostic: error.message } : { unavailable: true });
 			}
 		} finally {
 			clearTimeout(timeout);
@@ -179,10 +181,10 @@ export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueR
 				}
 				setOperationError(
 					reload
-						? "Не удалось перечитать данные доски. Перезагрузите страницу."
+						? { key: "board.syncReloadFailed" }
 						: error instanceof ApiError
-							? error.message
-							: "Ответ операции не получен. Проверьте состояние доски перед повтором.",
+							? { diagnostic: error.message }
+							: { key: "board.syncResponseLost" },
 				);
 			}
 		} finally {
@@ -200,40 +202,40 @@ export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueR
 	return (
 		<>
 			<Button variant="primary" className="board-new-uuid" leadingIcon={<PlusIcon />} onClick={onNewUuidTask}>
-				Новая задача с UUID
+				{t("taskDetails.newUuid")}
 			</Button>
 			<Button disabled={!canPublish} onClick={() => void run("publish")}>
-				Зафиксировать задачи{count === undefined ? "" : ` (${count})`}
+				{t("board.publishTasks")}{count === undefined ? "" : ` (${count})`}
 			</Button>
 			<Button disabled={!canRefresh} onClick={() => void run("refresh")}>
-				Обновить данные{incoming > 0 ? ` (${incoming})` : ""}
+				{t("board.refreshData")}{incoming > 0 ? ` (${incoming})` : ""}
 			</Button>
 			{recovery !== "none" && (
 				<Button disabled={!canRecover} onClick={() => void run("recover")}>
-					Повторить проверку
+					{t("board.checkAgain")}
 				</Button>
 			)}
 			{candidate && (
 				<Button disabled={!canRetry} onClick={() => void run("retry")}>
-					Повторить отправку этой партии
+					{t("board.retryBatch")}
 				</Button>
 			)}
 			<div aria-live="polite" className="basis-full min-w-0 space-y-1 text-[13px] text-ink-2 wrap-anywhere empty:hidden">
-				{busy && <p>{action === "refresh" ? "Обновление данных…" : "Выполняется синхронизация…"}</p>}
-				{status?.publicationEnabled === false && <p>Публикация отключена. Настройка проекта: uuid_task_publication.</p>}
+				{busy && <p>{t(action === "refresh" ? "board.refreshingData" : "board.syncInProgress")}</p>}
+				{status?.publicationEnabled === false && <p>{t("board.publicationDisabled")}</p>}
 				{blockedReason && <p>{blockedReason}</p>}
-				{status && !refreshEnabled && <p>Обновление не настроено при запуске доски.</p>}
-				{recovery === "unknown" && <p>Исход отправки не подтверждён. Сначала повторите проверку.</p>}
-				{recovery === "local_apply_required" && <p>Публикация подтверждена, но локальное обновление не завершено.</p>}
+				{status && !refreshEnabled && <p>{t("board.refreshNotConfigured")}</p>}
+				{recovery === "unknown" && <p>{t("board.publicationUnknown")}</p>}
+				{recovery === "local_apply_required" && <p>{t("board.localApplyRequired")}</p>}
 				{refreshMessage && <p>{refreshMessage}</p>}
 				{operationResult && operationResult.published.length > 0 && (
-					<p>Опубликованы: {operationResult.published.map(({ id }) => id).join(", ")}.</p>
+					<p>{t("board.publishedTasks", { ids: operationResult.published.map(({ id }) => id).join(", ") })}</p>
 				)}
-				{changedFiles > 0 && <p>Опубликовано файлов: {changedFiles}.</p>}
+				{changedFiles > 0 && <p>{t("board.publishedFiles", { count: changedFiles })}</p>}
 				{operationResult?.warning && <p className="text-you">{operationResult.warning}</p>}
 				{recoveredFiles.length > 0 && (
 					<div>
-						<p>Перенесите сохранённые правки в числовые карточки вручную:</p>
+						<p>{t("board.recoveredFiles")}</p>
 						<ul>
 							{recoveredFiles.map(({ path, id }) => (
 								<li key={path} className="wrap-anywhere">
@@ -246,8 +248,8 @@ export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueR
 			</div>
 			{(statusError || operationError) && (
 				<div role="alert" className="basis-full min-w-0 text-[13px] text-blocked wrap-anywhere">
-					{statusError && <p>{statusError}</p>}
-					{operationError && <p>{operationError}</p>}
+					{statusError && <p>{"diagnostic" in statusError ? statusError.diagnostic : t("board.syncStatusFailed")}</p>}
+					{operationError && <p>{"diagnostic" in operationError ? operationError.diagnostic : t(operationError.key)}</p>}
 				</div>
 			)}
 		</>
