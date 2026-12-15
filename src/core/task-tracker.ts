@@ -38,7 +38,7 @@ export class TrackerContextChanged extends Error {}
 const CONTEXT_LIFETIME = 15 * 60 * 1000;
 export function normalizeTrackerLogin(value?: string) {
 	const login = normalized(value);
-	return /^@[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(login) ? login : null;
+	return /^@[a-z0-9](?:[a-z0-9.-]{0,37}[a-z0-9])?$/.test(login) ? login : null;
 }
 
 function signContext(secret: Uint8Array, scope: string, expires: number): string {
