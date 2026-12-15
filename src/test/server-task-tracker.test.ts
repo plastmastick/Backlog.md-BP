@@ -175,6 +175,16 @@ it("observes current assignments in all five roles and makes explicit unfollow w
 	expect((await copy.request({ context: snapshot.context, taskId: "TASK-1", follow: true })).status).toBe(404);
 });
 
+it("keeps the dot in the explicit tracker login when matching assignments", async () => {
+	const copy = await board();
+	await copy.write(1, { taskAuthor: "@sample.user" });
+	await copy.write(2, { taskAuthor: "@sample-user" });
+	await copy.launch("@Sample.User");
+	const snapshot = await copy.sync();
+	expect(snapshot.login).toBe("@sample.user");
+	expect(snapshot.mine.map(({ id }) => id)).toEqual(["TASK-1"]);
+});
+
 it("isolates copies and logins, and does not replace unreadable or invalid state", async () => {
 	const first = await board();
 	const second = await board();
