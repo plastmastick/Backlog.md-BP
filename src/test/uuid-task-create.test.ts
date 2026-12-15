@@ -83,15 +83,22 @@ describe("core UUID task creation", () => {
 		});
 		const numeric = await core.createTaskFromInput(input);
 		expect(numeric.task.id).toBe("TASK-2");
-		expect({ ...queued, id: undefined, createdDate: undefined, statusHistory: undefined, revision: undefined }).toEqual(
-			{
-				...parseTask(await Bun.file(numeric.filePath ?? "").text()),
-				id: undefined,
-				createdDate: undefined,
-				statusHistory: undefined,
-				revision: undefined,
-			},
-		);
+		const published = parseTask(await Bun.file(numeric.filePath ?? "").text());
+		const productFields = ({
+			id: _id,
+			createdDate: _created,
+			statusHistory: _history,
+			revision: _revision,
+			taskGeneration: _generation,
+			...fields
+		}: Task) => fields;
+		expect(productFields(queued)).toEqual(productFields(published));
+		expect(queued.taskGeneration).toEqual(expect.any(String));
+		expect(published.taskGeneration).toEqual(expect.any(String));
+		expect(published.taskGeneration).not.toBe(queued.taskGeneration);
+		expect(numeric.task.taskGeneration).toBe(published.taskGeneration);
+		const updated = await core.updateTaskFromInput(numeric.task.id, { description: "Sample follow-up" }, false);
+		expect(updated.taskGeneration).toBe(published.taskGeneration);
 	});
 
 	it("writes distinct concurrent cards without using the numeric allocator, Git, or task files", async () => {

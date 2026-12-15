@@ -2,6 +2,7 @@ import React from 'react';
 import { type Task } from '../../types';
 import { unansweredQuestions } from '../../utils/task-questions';
 import { useI18n } from '../contexts/I18nContext';
+import { useBoardTaskLabel } from '../contexts/ProjectContext';
 import { readSubtaskLevel, type SubtaskLevels, type TaskNesting } from '../lib/task-nesting';
 import AcceptanceCriteriaProgress, { getAcceptanceCriteriaProgressCounts } from './AcceptanceCriteriaProgress';
 import OpenQuestionsMark from './OpenQuestionsMark';
@@ -93,6 +94,7 @@ const TaskCard: React.FC<TaskCardProps> = ({
 }) => {
   const [isDragging, setIsDragging] = React.useState(false);
   const { locale, t, tPlural } = useI18n();
+  const taskLabel = useBoardTaskLabel(task);
   const [showBranchTooltip, setShowBranchTooltip] = React.useState(false);
   const subtasksId = React.useId();
   const { progress: subtaskProgress, isOpen: areSubtasksOpen } = readSubtaskLevel(task, task.id, nesting, subtaskLevels, statuses);
@@ -104,7 +106,7 @@ const TaskCard: React.FC<TaskCardProps> = ({
   // The title link is how the keyboard and screen readers reach the card, so its name also says what the marks of the
   // header show.
   const accessibleLabel = [
-    task.title ? t('common.openItem', { id: task.id, title: task.title }) : t('common.openId', { id: task.id }),
+    task.title ? t('common.openItem', { id: taskLabel, title: task.title }) : t('common.openId', { id: taskLabel }),
     openQuestionCount > 0 && tPlural(openQuestionCount, 'tasks.openQuestionOne', 'tasks.openQuestionOther'),
     acceptanceCriteriaProgress &&
       t('taskDetails.acCardProgress', {
@@ -237,7 +239,7 @@ const TaskCard: React.FC<TaskCardProps> = ({
             {task.parentTaskId && (
               <ParentTaskLink task={task} parent={nesting.all.parentOf(task)} />
             )}
-            <span className="min-w-0 font-mono text-xs font-medium text-ink-3 wrap-anywhere">{task.id}</span>
+            <span className="min-w-0 font-mono text-xs font-medium text-ink-3 wrap-anywhere" title={taskLabel === task.id ? undefined : task.id}>{taskLabel}</span>
             <span className="ml-auto flex shrink-0 items-center gap-2">
               <OpenQuestionsMark task={task} />
               <AcceptanceCriteriaProgress task={task} density="card" />

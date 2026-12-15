@@ -1,13 +1,15 @@
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardProjects } from "../contexts/ProjectContext";
+import BoardProjectSelect from "./BoardProjectSelect";
 
 interface ColumnQuickAddProps {
 	columnTitle: string;
 	isOpen: boolean;
 	onOpen: () => void;
 	onClose: () => void;
-	onSubmit: (title: string) => Promise<void>;
+	onSubmit: (title: string, projectKey?: string) => Promise<void>;
 }
 
 /**
@@ -17,9 +19,13 @@ interface ColumnQuickAddProps {
  */
 export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, onSubmit }: ColumnQuickAddProps) {
 	const { t } = useI18n();
+	const projects = useBoardProjects();
 	const [draftTitle, setDraftTitle] = useState("");
+	const [projectKey, setProjectKey] = useState("");
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	const canSubmit = Boolean(draftTitle.trim()) && !isSubmitting &&
+		(projects.length === 0 || projects.some(({ key }) => key === projectKey));
 
 	useEffect(() => {
 		if (isOpen) {
@@ -29,11 +35,12 @@ export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, o
 
 	const commitDraft = async () => {
 		const trimmed = draftTitle.trim();
-		if (!trimmed || isSubmitting) return;
+		if (!canSubmit) return;
 		setIsSubmitting(true);
 		try {
-			await onSubmit(trimmed);
+			await onSubmit(trimmed, projectKey || undefined);
 			setDraftTitle("");
+			setProjectKey("");
 			textareaRef.current?.focus();
 		} catch {
 			// Board displays the error alert; keep the draft text intact so nothing is lost.
@@ -48,6 +55,7 @@ export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, o
 			event.stopPropagation();
 			if (!isSubmitting) {
 				setDraftTitle("");
+				setProjectKey("");
 				onClose();
 			}
 			return;
@@ -90,6 +98,7 @@ export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, o
 				placeholder={t("board.quickAddPlaceholder")}
 				className="w-full resize-none bg-transparent text-[13px] leading-snug text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
 			/>
+			{projects.length > 0 && <BoardProjectSelect projects={projects} value={projectKey} onChange={setProjectKey} required />}
 			<div className="mt-1.5 flex items-center justify-between gap-2 border-t border-line-soft pt-1.5">
 				<span className="truncate text-[11px] text-ink-3">{t("board.quickAddHint")}</span>
 				<div className="flex shrink-0 items-center gap-1">
@@ -98,6 +107,7 @@ export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, o
 						disabled={isSubmitting}
 						onClick={() => {
 							setDraftTitle("");
+							setProjectKey("");
 							onClose();
 						}}
 						className="rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-ring disabled:opacity-50"
@@ -106,7 +116,7 @@ export default function ColumnQuickAdd({ columnTitle, isOpen, onOpen, onClose, o
 					</button>
 					<button
 						type="button"
-						disabled={!draftTitle.trim() || isSubmitting}
+						disabled={!canSubmit}
 						onClick={() => void commitDraft()}
 						className="rounded-[5px] bg-ink px-2 py-0.5 text-[11px] font-medium text-on-ink transition-opacity hover:opacity-90 focus-ring disabled:opacity-50"
 					>

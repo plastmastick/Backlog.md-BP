@@ -58,7 +58,9 @@ function panelOrigin({ pathname, search, hash }: PageAddress, overviewProject?: 
 	return {
 		pathname,
 		search: query ? `?${query}` : "",
-		...(hash && !hash.startsWith(FILE_FRAGMENT) && !isQuestionFragment(hash) ? { hash } : {}),
+		...(hash && hash !== TASK_HISTORY_FRAGMENT && !hash.startsWith(FILE_FRAGMENT) && !isQuestionFragment(hash)
+			? { hash }
+			: {}),
 	};
 }
 
@@ -89,12 +91,15 @@ interface TaskLinkTarget {
 	replace: boolean;
 }
 
+export const TASK_HISTORY_FRAGMENT = "#history";
+
 /** Rows, cards, Markdown and related task links all use these two addresses. */
 export function taskLinkTarget(
 	task: Pick<Task, "id" | "title">,
 	location: BrowserAddress,
 	overviewProject?: string,
 	questionIndex?: number,
+	sectionHash?: typeof TASK_HISTORY_FRAGMENT,
 ): TaskLinkTarget {
 	const open = taskRouteOf(location);
 	const origin = open
@@ -112,14 +117,14 @@ export function taskLinkTarget(
 	const layout = taskLayoutOfPath(path.toLowerCase());
 	const tasksPath = TASK_LAYOUT_PATHS[layout ?? readRememberedTaskLayout()];
 	const query = open?.presentation === "page" ? location.search : origin.search;
-	const questionHash = questionIndex === undefined ? "" : `#q${questionIndex}`;
-	const href = `${projectBase}${createUrlPath(tasksPath, task.id, task.title)}${layout ? query : ""}${questionHash}`;
+	const fragment = questionIndex === undefined ? (sectionHash ?? "") : `#q${questionIndex}`;
+	const href = `${projectBase}${createUrlPath(tasksPath, task.id, task.title)}${layout ? query : ""}${fragment}`;
 	const state = open ? readTaskRouteState(location.state) : { background: origin };
 	const panelQuery = new URLSearchParams(origin.search);
 	if (overviewProject) panelQuery.set("project", overviewProject);
 	panelQuery.set("task", task.id);
 	return {
-		to: open?.presentation === "page" ? href : `${origin.pathname}?${panelQuery}${questionHash || origin.hash || ""}`,
+		to: open?.presentation === "page" ? href : `${origin.pathname}?${panelQuery}${fragment || origin.hash || ""}`,
 		href,
 		state: state.background ? { ...state, ...(overviewProject ? { fromOverview: true } : {}) } : undefined,
 		replace: Boolean(open),

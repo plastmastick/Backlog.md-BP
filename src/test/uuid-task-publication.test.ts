@@ -78,6 +78,118 @@ describe("UUID publication against an isolated Git remote", () => {
 		await safeCleanup(root);
 	});
 
+	it("blocks legacy UUID cards before persisting a candidate, then publishes a valid project key", async () => {
+		const configPath = join(first, "backlog/config.yml");
+		await writeFile(configPath, `${config}board_projects: [{key: alpha, name: Sample Alpha, code: ALP}]\n`);
+		const uuid = await card(first, "Legacy queued card");
+		const path = join(first, queue, `${uuid}.md`);
+		const original = await readFile(path, "utf8");
+		const initial = git(remote, "rev-parse", "main");
+		const publisher = new UuidTaskPublisher(first);
+		for (const project of ["", "project_key: unknown\n"]) {
+			const invalid = original.replace("task_author:", `${project}task_author:`);
+			await writeFile(path, invalid);
+			await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_project_invalid" });
+			expect(await readFile(path, "utf8")).toBe(invalid);
+			expect(git(remote, "rev-parse", "main")).toBe(initial);
+			expect(git(first, "rev-parse", "HEAD")).toBe(initial);
+			expect(await Bun.file(join(first, ".git", "backlog-uuid-publication.json")).exists()).toBe(false);
+		}
+		await writeFile(path, original.replace("task_author:", "project_key: alpha\ntask_author:"));
+		expect(await publisher.publish()).toMatchObject({ localApplied: true, published: [{ uuid, id: "TASK-2" }] });
+		const numberedPath = "backlog/tasks/task-2 - Legacy-queued-card.md";
+		const published = git(remote, "show", `main:${numberedPath}`);
+		expect(parseMarkdown(published).frontmatter).toMatchObject({ id: "TASK-2", project_key: "alpha" });
+		expect(parseMarkdown(await readFile(join(first, numberedPath), "utf8")).frontmatter).toMatchObject({
+			id: "TASK-2",
+			project_key: "alpha",
+		});
+		expect(await readdir(join(first, queue))).toEqual([]);
+	}, 30_000);
+
+	it("blocks a legacy card when an incoming config enables projects", async () => {
+		const uuid = await card(first, "Queued before catalog");
+		const path = join(first, queue, `${uuid}.md`);
+		const original = await readFile(path, "utf8");
+		await writeFile(
+			join(second, "backlog/config.yml"),
+			`${config}board_projects: [{key: alpha, name: Sample Alpha, code: ALP}]\n`,
+		);
+		git(second, "add", "backlog/config.yml");
+		git(second, "commit", "-m", "Configure board projects");
+		git(second, "push", "origin", "main");
+		const tip = git(remote, "rev-parse", "main");
+		await expect(new UuidTaskPublisher(first).publish()).rejects.toMatchObject({ code: "uuid_project_invalid" });
+		expect(git(remote, "rev-parse", "main")).toBe(tip);
+		expect(await readFile(path, "utf8")).toBe(original);
+		expect(await Bun.file(join(first, ".git", "backlog-uuid-publication.json")).exists()).toBe(false);
+	}, 30_000);
+
+	it("refuses an interrupted project assignment before a new candidate, even without queued UUIDs", async () => {
+		const task = join(first, "backlog/tasks/task-01 - A.md");
+		const recovery = join(first, "backlog/tasks/.board-project-apply-test");
+		await mkdir(recovery);
+		const backup = join(recovery, "task-01 - A.md");
+		const original = await readFile(task, "utf8");
+		const partial = original.replace("task_author:", "project_key: alpha\ntask_author:");
+		await writeFile(backup, original);
+		await writeFile(task, partial);
+		const tip = git(remote, "rev-parse", "main");
+		const refs = git(first, "for-each-ref");
+		const publisher = new UuidTaskPublisher(first);
+		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_project_apply_recovery" });
+		const uuid = await card(first, "Queued during recovery");
+		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_project_apply_recovery" });
+		expect(await readdir(join(first, queue))).toEqual([`${uuid}.md`]);
+		expect(await readFile(task, "utf8")).toBe(partial);
+		expect(await readFile(backup, "utf8")).toBe(original);
+		expect(git(remote, "rev-parse", "main")).toBe(tip);
+		expect(git(first, "for-each-ref")).toBe(refs);
+		expect(await Bun.file(join(first, ".git", "backlog-uuid-publication.json")).exists()).toBe(false);
+	}, 30_000);
+
+	it("leaves a rejected candidate intact instead of resending during project assignment recovery", async () => {
+		const uuid = await card(first, "Saved candidate");
+		const path = join(first, queue, `${uuid}.md`);
+		const recovery = join(first, queue, ".board-project-apply-test");
+		const policy = join(remote, "hooks", "pre-receive");
+		await hook(policy, "exit 1");
+		const publisher = new UuidTaskPublisher(first);
+		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_push_rejected" });
+		const { retryCandidate } = await publisher.status();
+		if (!retryCandidate) throw new Error("Missing retained rejected candidate");
+		const tip = git(remote, "rev-parse", "main");
+		const original = await readFile(path, "utf8");
+		await mkdir(recovery); // Even an empty recovery directory inside the ignored queue blocks resend.
+		await hook(policy, "exit 0");
+		await expect(publisher.retry(retryCandidate)).rejects.toMatchObject({ code: "uuid_project_apply_recovery" });
+		expect((await publisher.status()).retryCandidate).toBe(retryCandidate);
+		expect(await readFile(path, "utf8")).toBe(original);
+		expect(git(remote, "rev-parse", "main")).toBe(tip);
+	}, 30_000);
+
+	it("refuses to resend a legacy candidate after the local catalog is enabled", async () => {
+		const uuid = await card(first, "Saved before catalog");
+		const path = join(first, queue, `${uuid}.md`);
+		const original = await readFile(path, "utf8");
+		const policy = join(remote, "hooks", "pre-receive");
+		await hook(policy, "exit 1");
+		const publisher = new UuidTaskPublisher(first);
+		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_push_rejected" });
+		const tip = git(remote, "rev-parse", "main");
+		const { retryCandidate } = await publisher.status();
+		if (!retryCandidate) throw new Error("Missing retained rejected candidate");
+		await writeFile(
+			join(first, "backlog/config.yml"),
+			`${config}board_projects: [{key: alpha, name: Sample Alpha, code: ALP}]\n`,
+		);
+		await hook(policy, "exit 0");
+		await expect(publisher.retry(retryCandidate)).rejects.toMatchObject({ code: "uuid_project_invalid" });
+		expect(git(remote, "rev-parse", "main")).toBe(tip);
+		expect(await readFile(path, "utf8")).toBe(original);
+		expect((await publisher.status()).retryCandidate).toBe(retryCandidate);
+	}, 30_000);
+
 	it("publishes only the snapshot after origin advances, preserving unrelated staged and unstaged data", async () => {
 		await writeFile(join(second, "incoming.txt"), "incoming\n");
 		git(second, "add", "incoming.txt");

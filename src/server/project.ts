@@ -5,6 +5,7 @@ import {
 	Core,
 	formatCleanupResult,
 	RecordRefusedError,
+	TaskUpdateNotCommittedError,
 	UuidTaskWriteError,
 } from "../core/backlog.ts";
 import { applyBrowserConfigUpdates } from "../core/config-schema.ts";
@@ -17,16 +18,23 @@ import type { SearchService } from "../core/search-service.ts";
 import { parseStatisticsWindowParam } from "../core/statistics.ts";
 import { loadSingleProjectStatistics } from "../core/statistics-loader.ts";
 import { loadTaskDetail } from "../core/task-detail.ts";
-import { normalizeTaskCreatePayload, normalizeTaskUpdatePayload, parseDueDatePayload } from "../core/task-lifecycle.ts";
+import {
+	normalizeTaskCreatePayload,
+	normalizeTaskUpdatePayload,
+	parseDueDatePayload,
+	TaskProjectError,
+} from "../core/task-lifecycle.ts";
 import { UuidPublicationError, UuidTaskPublisher } from "../core/uuid-task-publication.ts";
 import { readWorkspaceProjectCounts, readWorkspaceProjectData } from "../core/workspace.ts";
-import { isCreateLockError, isTaskLockError, ProjectFileError } from "../file-system/operations.ts";
+import { isConfigValueError, isCreateLockError, isTaskLockError, ProjectFileError } from "../file-system/operations.ts";
 import { watchProjectRecords } from "../file-system/watch-project-records.ts";
-import type { Task } from "../types/index.ts";
+import type { BacklogConfig, Task } from "../types/index.ts";
+import { isParticipantLogin, isParticipantRole } from "../utils/board-metadata.ts";
 import type { BrowserLoadingState } from "../utils/browser-loading-state.ts";
+import { isUsableConfig } from "../utils/config-watcher.ts";
 import { isAmbiguousIdError } from "../utils/entity-id.ts";
 import { resolveMilestoneInputForStorage } from "../utils/milestone-storage.ts";
-import { DRAFT_PREFIX, extractAnyPrefix, getTaskPrefixError } from "../utils/prefix-config.ts";
+import { getTaskPrefixError } from "../utils/prefix-config.ts";
 import { formatValidPriorityValues, resolvePriorityValue } from "../utils/priority-config.ts";
 import { calculateStageDurations, type StageDurationSnapshot } from "../utils/stage-durations.ts";
 import { formatValidStatuses, getCanonicalStatuses, getValidStatuses } from "../utils/status.ts";
@@ -34,6 +42,7 @@ import { canonicalTaskId, isValidTaskId } from "../utils/task-id.ts";
 import { isAmbiguousTaskIdError, LOCAL_TASK_LOOKUP_HINT, taskNotFoundMessage } from "../utils/task-path.ts";
 import { TaskChangedError } from "../utils/task-revision.ts";
 import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
+import { InvalidTaskWorkOptionsError } from "../utils/task-work-options.ts";
 import { type BoardSyncResult, BoardSyncWorker } from "./board-sync.ts";
 import { openInEditor, projectFileErrorResponse, readMovedState } from "./record-responses.ts";
 import { BrowserRecords } from "./record-routes.ts";
@@ -42,14 +51,6 @@ import { browserReleaseRoutes } from "./release-routes.ts";
 // Regex pattern to match any prefix (letters followed by dash)
 const PREFIX_PATTERN = /^[a-zA-Z]+-/i;
 const DEFAULT_PREFIX = "task-";
-/**
- * The task routes serve drafts too, so only an explicit DRAFT- id addresses a draft.
- * A prefix-less id such as "2" keeps naming a task, which is what the task store resolves it to.
- */
-function isDraftId(taskId: string): boolean {
-	return extractAnyPrefix(taskId) === DRAFT_PREFIX;
-}
-
 /**
  * Lookups stay local on every surface, but the CLI's hint ends by telling the reader to open
  * 'backlog browser' - nonsensical once the rejected save already happened there. Same fact,
@@ -115,6 +116,7 @@ export class BrowserProject {
 	private readonly uuidPublisher: UuidTaskPublisher;
 	private readonly boardSync: BoardSyncWorker;
 	private incomingRequest?: Promise<void>;
+	private configWrites = Promise.resolve();
 	private incomingCount: number | null = null;
 	private gitActionRunning = false;
 	private readonly projectSockets = new Set<ServerWebSocket<ProjectSocketData>>();
@@ -301,12 +303,11 @@ export class BrowserProject {
 	async overview(req: Request): Promise<Response> {
 		try {
 			const query = new URL(req.url).searchParams;
-			const withRecords = query.get("records") === "true";
-			return Response.json(
-				withRecords
-					? await readWorkspaceProjectData(this.core)
-					: await readWorkspaceProjectCounts(this.core, query.get("draftCount") === "true"),
-			);
+			if (query.get("records") !== "true") {
+				return Response.json(await readWorkspaceProjectCounts(this.core, query.get("draftCount") === "true"));
+			}
+			const data = await readWorkspaceProjectData(this.core);
+			return Response.json({ ...data, config: this.browserConfig(data.config) });
 		} catch (error) {
 			return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
 		}
@@ -326,6 +327,7 @@ export class BrowserProject {
 				POST: async (req: Request) => await this.handleCreateTask(req),
 			},
 			"/api/participants": { GET: () => this.handleParticipants() },
+			...(this.id === undefined && { "/api/participant-roles": { GET: () => this.handleParticipantRoles() } }),
 			"/api/task/:id": {
 				GET: async (req: Request & { params: { id: string } }) => await this.handleGetTask(req.params.id),
 			},
@@ -359,13 +361,14 @@ export class BrowserProject {
 				GET: async (req: Request) => await this.handleListDrafts(req),
 			},
 			"/api/drafts/:id/promote": {
-				POST: async (req: Request & { params: { id: string } }) => await this.handlePromoteDraft(req.params.id),
+				POST: async (req: Request & { params: { id: string } }) => await this.handlePromoteDraft(req, req.params.id),
 			},
 			"/api/drafts/:id/restore": {
-				POST: async (req: Request & { params: { id: string } }) => await this.handleRestoreTask(req.params.id),
+				POST: async (req: Request & { params: { id: string } }) => await this.handleRestoreTask(req.params.id, true),
 			},
 			"/api/drafts/:id/delete": {
-				POST: async (req: Request & { params: { id: string } }) => await this.handleDeleteTask(req.params.id),
+				POST: async (req: Request & { params: { id: string } }) =>
+					await this.handleDeleteTask(req.params.id, req, true),
 			},
 			"/api/milestones": {
 				GET: async () => await this.handleListMilestones(),
@@ -659,26 +662,45 @@ export class BrowserProject {
 		}
 	}
 
+	private async readParticipantLogins(): Promise<string[]> {
+		let source: string;
+		try {
+			source = await this.core.readProjectFileText(join(this.core.filesystem.backlogDir, "participants.json"));
+		} catch (error) {
+			if (error instanceof ProjectFileError && error.reason === "missing") return [];
+			throw error;
+		}
+		const participants: unknown = JSON.parse(source);
+		if (!Array.isArray(participants) || !participants.every(isParticipantLogin))
+			throw new Error("Invalid participants.json");
+		return participants;
+	}
+
 	private async handleParticipants(): Promise<Response> {
-		let participants: unknown;
+		const unique = new Map<string, string>();
 		try {
 			await this.core.filesystem.loadConfig();
-			participants = JSON.parse(
-				await this.core.readProjectFileText(join(this.core.filesystem.backlogDir, "participants.json")),
-			);
-		} catch {
-			participants = [];
-		}
-		const unique = new Map<string, string>();
-		if (
-			Array.isArray(participants) &&
-			participants.every((value) => typeof value === "string" && /^@[^\s@]+$/u.test(value))
-		) {
-			for (const login of participants as string[]) {
+			for (const login of await this.readParticipantLogins()) {
 				if (!unique.has(login.toLowerCase())) unique.set(login.toLowerCase(), login);
 			}
+		} catch {
+			/* The suggestions endpoint keeps its existing empty-directory behavior. */
 		}
 		return Response.json([...unique.values()], { headers: { "Cache-Control": "no-store" } });
+	}
+
+	private async handleParticipantRoles(): Promise<Response> {
+		try {
+			const config = await this.core.filesystem.loadConfig({ useCache: false });
+			if (!config) return Response.json({ error: "Configuration not found" }, { status: 404 });
+			const entries = (await this.readParticipantLogins()).map((login) => ({
+				login,
+				role: config.participantRoles?.[login.toLowerCase()] ?? null,
+			}));
+			return Response.json(entries, { headers: { "Cache-Control": "no-store" } });
+		} catch {
+			return Response.json({ error: "Could not read the participant directory" }, { status: 500 });
+		}
 	}
 
 	private async checkIncoming(): Promise<Response> {
@@ -852,6 +874,8 @@ export class BrowserProject {
 			if (error instanceof InvalidTaskRoleError) {
 				return invalid(error.message, { field: error.field });
 			}
+			if (error instanceof TaskProjectError) return invalid(error.message, { field: "projectKey" });
+			if (error instanceof InvalidTaskWorkOptionsError) return invalid(error.message, { field: "workOptions" });
 			if (uuid && error instanceof UuidTaskWriteError) {
 				return uuidTaskError(500, "uuid_write_failed", "Could not save the UUID task in the local queue.");
 			}
@@ -872,35 +896,19 @@ export class BrowserProject {
 	 */
 	private async resolveDetailTask(taskId: string): Promise<{ task: Task; isDraft: boolean } | Response> {
 		if (!isValidTaskId(taskId)) return Response.json({ error: `Invalid task ID: ${taskId}` }, { status: 400 });
-		if (isDraftId(taskId)) {
-			try {
-				const draft =
-					(await this.core.filesystem.loadDraft(taskId)) ?? (await this.core.filesystem.loadArchivedDraft(taskId));
-				if (draft) return { task: draft, isDraft: true };
-				const config = await this.core.filesystem.loadConfig();
-				if ((config?.prefixes?.task ?? "").trim().toLowerCase() !== "draft") {
-					return Response.json({ error: `Task ${taskId} not found` }, { status: 404 });
-				}
-			} catch (error) {
-				if (isAmbiguousIdError(error)) {
-					return Response.json({ error: error.message }, { status: 409 });
-				}
-				throw error;
-			}
-		}
-		let resolvedTask: Task | null;
 		try {
-			resolvedTask = await this.core.getTask(taskId);
+			return (
+				(await this.core.resolveTaskOrDraft(taskId)) ??
+				Response.json({ error: `Task ${taskId} not found` }, { status: 404 })
+			);
 		} catch (error) {
-			if (!isAmbiguousTaskIdError(error)) throw error;
-			const message = error.candidates.some((candidate) => !isAbsolute(candidate))
-				? `Task ID ${taskId} is ambiguous. Repair duplicate task IDs before opening it.`
-				: error.message;
+			if (!isAmbiguousIdError(error)) throw error;
+			const message =
+				isAmbiguousTaskIdError(error) && error.candidates.some((candidate) => !isAbsolute(candidate))
+					? `Task ID ${taskId} is ambiguous. Repair duplicate task IDs before opening it.`
+					: error.message;
 			return Response.json({ error: message }, { status: 409 });
 		}
-		return resolvedTask
-			? { task: resolvedTask, isDraft: false }
-			: Response.json({ error: `Task ${taskId} not found` }, { status: 404 });
 	}
 
 	/**
@@ -931,16 +939,29 @@ export class BrowserProject {
 
 		try {
 			// editTaskOrDraft keeps a draft a draft, or promotes it when a real status is requested.
-			const updatedTask = isDraftId(taskId)
+			const updatedTask = (await this.core.checkSharedDraft(taskId))
 				? (await this.core.editTaskOrDraft(taskId, updateInput)).task
 				: await this.core.updateTaskFromInput(taskId, updateInput);
 			return Response.json(withTaskRoles(updatedTask));
 		} catch (error) {
+			if (error instanceof TaskUpdateNotCommittedError) {
+				return Response.json({
+					...withTaskRoles(error.task),
+					commitWarning: formatErrorForWeb(error.message),
+					lockWarning: error.lockWarning,
+				});
+			}
 			if (error instanceof TaskChangedError) {
 				return Response.json({ error: error.message, code: "TASK_CHANGED" }, { status: 409 });
 			}
 			if (error instanceof InvalidTaskRoleError) {
 				return Response.json({ error: error.message, field: error.field }, { status: 400 });
+			}
+			if (error instanceof TaskProjectError) {
+				return Response.json({ error: error.message, field: "projectKey" }, { status: 400 });
+			}
+			if (error instanceof InvalidTaskWorkOptionsError) {
+				return Response.json({ error: error.message, field: "workOptions" }, { status: 400 });
 			}
 			const message = formatErrorForWeb(error instanceof Error ? error.message : "Failed to update task");
 			// Editing a task into the Draft status demotes it, so the same "already moved" report the
@@ -961,7 +982,9 @@ export class BrowserProject {
 
 	private async handleArchiveTask(taskId: string): Promise<Response> {
 		try {
-			const archived = isDraftId(taskId) ? await this.core.archiveDraft(taskId) : await this.core.archiveTask(taskId);
+			const archived = (await this.core.checkSharedDraft(taskId))
+				? await this.core.archiveDraft(taskId)
+				: await this.core.archiveTask(taskId);
 			if (!archived) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
 			}
@@ -987,9 +1010,12 @@ export class BrowserProject {
 		}
 	}
 
-	private async handleRestoreTask(taskId: string): Promise<Response> {
+	private async handleRestoreTask(taskId: string, draftOnly = false): Promise<Response> {
 		try {
-			const restored = isDraftId(taskId) ? await this.core.restoreDraft(taskId) : await this.core.restoreTask(taskId);
+			const restored =
+				draftOnly || (await this.core.checkSharedDraft(taskId))
+					? await this.core.restoreDraft(taskId)
+					: await this.core.restoreTask(taskId);
 			if (!restored) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
 			}
@@ -1020,9 +1046,9 @@ export class BrowserProject {
 		}
 	}
 
-	private async handleDeleteTask(taskId: string, req?: Request): Promise<Response> {
+	private async handleDeleteTask(taskId: string, req: Request, draftOnly = false): Promise<Response> {
 		try {
-			if (isDraftId(taskId)) {
+			if (draftOnly || (await this.core.checkSharedDraft(taskId))) {
 				const deleted = await this.core.deleteDraft(taskId);
 				if (!deleted) {
 					return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
@@ -1031,7 +1057,7 @@ export class BrowserProject {
 				return Response.json({ success: true, cleanedTaskIds: [] });
 			}
 
-			const force = req ? new URL(req.url).searchParams.get("force") === "true" : false;
+			const force = new URL(req.url).searchParams.get("force") === "true";
 			const { success, cleanedTaskIds } = await this.core.deleteTask(taskId, undefined, { force });
 			if (!success) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
@@ -1065,6 +1091,9 @@ export class BrowserProject {
 
 	private async handleDemoteTask(taskId: string): Promise<Response> {
 		try {
+			if (await this.core.checkSharedDraft(taskId)) {
+				return Response.json({ error: `Task ${taskId} is already a draft` }, { status: 400 });
+			}
 			const { success, cleanedTaskIds } = await this.core.demoteTask(taskId);
 			if (!success) {
 				return Response.json({ error: taskNotFoundMessage(taskId) }, { status: 404 });
@@ -1074,7 +1103,7 @@ export class BrowserProject {
 			return Response.json({ success: true, cleanedTaskIds });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Failed to demote task";
-			const conflict = isAmbiguousTaskIdError(error) || isCreateLockError(error) || isTaskLockError(error);
+			const conflict = isAmbiguousIdError(error) || isCreateLockError(error) || isTaskLockError(error);
 			const knownDemotionState = readMovedState(error, "demotionState");
 			const demotionFailureCause = readMutationDemotionCause(error);
 			if (knownDemotionState) {
@@ -1107,6 +1136,9 @@ export class BrowserProject {
 				return Response.json({ error: "Expected a question number and decision fields." }, { status: 400 });
 			}
 			const { index, ...edits } = input;
+			if (await this.core.checkSharedDraft(taskId)) {
+				return Response.json({ error: "Cannot promote a draft answer" }, { status: 400 });
+			}
 			const decision = await this.core.promoteTaskAnswer(taskId, index, edits);
 			return Response.json(decision);
 		} catch (error) {
@@ -1127,13 +1159,26 @@ export class BrowserProject {
 		}
 	}
 
+	private browserConfig(config: BacklogConfig): BacklogConfig {
+		if (this.id === undefined) return config;
+		const { participantRoles: _participantRoles, ...projectConfig } = config;
+		return projectConfig;
+	}
+
 	private async handleGetConfig(): Promise<Response> {
+		const filesystem = this.core.filesystem;
 		try {
-			const config = await this.core.filesystem.loadConfig();
+			const config = await filesystem.loadConfig({ useCache: false, validate: isUsableConfig }).catch((error) => {
+				// Serve only a published snapshot for this config path during an invalid edit.
+				if (isConfigValueError(error) && filesystem.getCachedConfigContent(filesystem.configFilePath) !== null) {
+					return filesystem.loadConfig();
+				}
+				throw error;
+			});
 			if (!config) {
 				return Response.json({ error: "Configuration not found" }, { status: 404 });
 			}
-			return Response.json(config);
+			return Response.json(this.browserConfig(config));
 		} catch (error) {
 			console.error("Error loading config:", error);
 			return Response.json({ error: "Failed to load configuration" }, { status: 500 });
@@ -1141,14 +1186,58 @@ export class BrowserProject {
 	}
 
 	private async handleUpdateConfig(req: Request): Promise<Response> {
+		let input: unknown;
 		try {
-			const input = await req.json();
+			input = await req.json();
+		} catch {
+			return Response.json({ error: "Invalid configuration" }, { status: 400 });
+		}
+		// Serialize read/modify/write requests for this board, including single-role patches.
+		const result = this.configWrites.then(() => this.applyConfigUpdate(input));
+		this.configWrites = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return await result;
+	}
+
+	private async applyConfigUpdate(input: unknown): Promise<Response> {
+		try {
 			if (!input || typeof input !== "object" || Array.isArray(input)) {
 				return Response.json({ error: "Invalid configuration" }, { status: 400 });
 			}
-			this.core.filesystem.invalidateConfigCache();
-			const currentConfig = await this.core.filesystem.loadConfig();
+			if (this.id !== undefined && "participantRole" in input) {
+				return Response.json({ error: "Participant roles are only available on a standalone board" }, { status: 404 });
+			}
+			const filesystem = this.core.filesystem;
+			const { configFilePath, backlogDir } = filesystem;
+			const currentConfig = await filesystem.loadConfig({ useCache: false, validate: isUsableConfig });
 			if (!currentConfig) return Response.json({ error: "Configuration not found" }, { status: 404 });
+			const save = (config: BacklogConfig) => filesystem.saveConfig(config, { configFilePath, backlogDir });
+			if ("participantRole" in input) {
+				const update: unknown = input.participantRole;
+				if (
+					Object.keys(input).length !== 1 ||
+					!update ||
+					typeof update !== "object" ||
+					Object.keys(update).length !== 2 ||
+					!("login" in update) ||
+					!isParticipantLogin(update.login) ||
+					!("role" in update) ||
+					(update.role !== null && !isParticipantRole(update.role))
+				) {
+					return Response.json({ error: "Expected a participant login and a supported role or null" }, { status: 400 });
+				}
+				const key = update.login.toLowerCase();
+				if (!(await this.readParticipantLogins()).some((login) => login.toLowerCase() === key)) {
+					return Response.json({ error: "Participant not found" }, { status: 400 });
+				}
+				const participantRoles = { ...currentConfig.participantRoles };
+				if (update.role === null) delete participantRoles[key];
+				else participantRoles[key] = update.role;
+				await save({ ...currentConfig, participantRoles });
+				return Response.json({ login: update.login, role: update.role });
+			}
 
 			// Browser settings are allowlisted; they cannot change the on-disk UUID publication opt-in.
 			const applied = applyBrowserConfigUpdates(currentConfig, input);
@@ -1156,8 +1245,8 @@ export class BrowserProject {
 				return Response.json({ error: applied.error }, { status: 400 });
 			}
 
-			await this.core.filesystem.saveConfig(applied.next);
-			return Response.json(applied.next);
+			await save(applied.next);
+			return Response.json(this.browserConfig(applied.next));
 		} catch (error) {
 			console.error("Error updating config:", error);
 			return Response.json({ error: "Failed to update configuration" }, { status: 500 });
@@ -1178,14 +1267,34 @@ export class BrowserProject {
 		}
 	}
 
-	private async handlePromoteDraft(draftId: string): Promise<Response> {
+	private async handlePromoteDraft(req: Request, draftId: string): Promise<Response> {
+		const text = await req.text();
+		let payload: unknown = {};
 		try {
-			const success = await this.core.promoteDraft(draftId);
+			if (text.trim()) payload = JSON.parse(text);
+		} catch {
+			return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
+		}
+		const normalized = normalizeTaskUpdatePayload(payload);
+		if (!normalized.ok) return Response.json({ error: normalized.error }, { status: 400 });
+		try {
+			const success = await this.core.promoteDraft(
+				draftId,
+				undefined,
+				normalized.input.projectKey,
+				normalized.input.workOptions,
+			);
 			if (!success) {
 				return Response.json({ error: "Draft not found" }, { status: 404 });
 			}
 			return Response.json({ success: true });
 		} catch (error) {
+			if (error instanceof TaskProjectError) {
+				return Response.json({ error: error.message, field: "projectKey" }, { status: 400 });
+			}
+			if (error instanceof InvalidTaskWorkOptionsError) {
+				return Response.json({ error: error.message, field: "workOptions" }, { status: 400 });
+			}
 			console.error("Error promoting draft:", error);
 			if (isCreateLockError(error) || isAmbiguousIdError(error) || isTaskLockError(error)) {
 				return Response.json({ error: error.message }, { status: 409 });
@@ -1409,7 +1518,7 @@ export class BrowserProject {
 				);
 			}
 
-			const { updatedTask, changedTasks } = await this.core.reorderTask({
+			const { updatedTask, changedTasks, failures, commitWarning, lockWarning } = await this.core.reorderTask({
 				taskId,
 				targetStatus,
 				orderedTaskIds,
@@ -1417,10 +1526,17 @@ export class BrowserProject {
 				commitMessage: `Reorder tasks in ${targetStatus}`,
 			});
 
-			return Response.json({ success: true, task: updatedTask, changedTasks });
+			return Response.json({
+				success: failures.length === 0 && !lockWarning,
+				task: updatedTask,
+				changedTasks,
+				...(failures.length > 0 && { failures }),
+				...(commitWarning && { commitWarning: formatErrorForWeb(commitWarning) }),
+				...(lockWarning && { lockWarning }),
+			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Failed to reorder task";
-			if (isAmbiguousTaskIdError(error)) {
+			if (isAmbiguousTaskIdError(error) || isTaskLockError(error)) {
 				return Response.json({ error: message }, { status: 409 });
 			}
 			// Cross-branch and validation errors are client errors (400), not server errors (500)
@@ -1452,16 +1568,24 @@ export class BrowserProject {
 				return Response.json({ error: "Missing required fields: taskIds and targetStatus" }, { status: 400 });
 			}
 
-			const { movedTasks, changedTasks, failures } = await this.core.moveTasksToStatus({
+			const { movedTasks, changedTasks, failures, commitWarning, lockWarning } = await this.core.moveTasksToStatus({
 				taskIds,
 				targetStatus,
 				targetMilestone,
 				commitMessage: `Move ${taskIds.length} tasks to ${targetStatus}`,
 			});
 
-			return Response.json({ success: failures.length === 0, tasks: movedTasks, changedTasks, failures });
+			return Response.json({
+				success: failures.length === 0 && !lockWarning,
+				tasks: movedTasks,
+				changedTasks,
+				failures,
+				...(commitWarning && { commitWarning: formatErrorForWeb(commitWarning) }),
+				...(lockWarning && { lockWarning }),
+			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Failed to move tasks";
+			if (isTaskLockError(error)) return Response.json({ error: message }, { status: 409 });
 			const isValidationError = message.includes("required");
 			if (!isValidationError) {
 				console.error("Error moving tasks:", error);

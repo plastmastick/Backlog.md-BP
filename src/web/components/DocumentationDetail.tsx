@@ -343,7 +343,7 @@ function DocumentSession({
 					<AmbiguousIdNotice message={readError.message} />
 				) : (
 					<>
-						<p role="alert">{notFound ? documentNotFoundMessage(identity || "doc-") : readError?.message}</p>
+						<p role="alert">{notFound ? t("docs.notFound", { id: identity || "doc-" }) : readError?.message}</p>
 						{!notFound && (
 							<button type="button" className={SECONDARY_BUTTON + " self-start"} onClick={() => setRetry(retry + 1)}>
 								{t("common.retry")}

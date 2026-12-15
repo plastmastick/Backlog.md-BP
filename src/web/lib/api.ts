@@ -22,6 +22,7 @@ import {
 } from "../../core/statistics.ts";
 import { type TaskCorpus, type TaskDetail, toTaskDetail, withReadiness } from "../../core/task-detail.ts";
 import { resolveTaskQuestions } from "../../core/task-lifecycle.ts";
+import type { TrackerAction, TrackerSnapshot } from "../../core/task-tracker.ts";
 import type { WorkspaceProjectCounts, WorkspaceProjectData } from "../../core/workspace.ts";
 import type {
 	BacklogConfig,
@@ -40,6 +41,7 @@ import type {
 	DocumentUpdateInput,
 	ManagedDocument,
 	Milestone,
+	ParticipantRole,
 	RecordBacklinks,
 	SavedAsset,
 	SearchPriorityFilter,
@@ -85,7 +87,14 @@ export interface MoveTasksResult {
 	tasks: Task[];
 	changedTasks: Task[];
 	failures: Array<{ taskId: string; reason: string }>;
+	commitWarning?: string;
+	lockWarning?: string;
 }
+
+type ReorderTaskResult = Omit<MoveTasksResult, "tasks" | "failures"> & {
+	task: Task;
+	failures?: MoveTasksResult["failures"];
+};
 
 /**
  * Read the marker the server forwards when a mutation failed after the record had already moved.
@@ -112,7 +121,7 @@ export interface TaskVacancyResponse {
 }
 
 export type TaskUpdateRequest = Omit<Partial<Task>, "milestone" | "dueDate"> &
-	Pick<TaskUpdateInput, "askQuestion" | "answerQuestion"> & {
+	Pick<TaskUpdateInput, "askQuestion" | "answerQuestion" | "functionalSummary"> & {
 		expectedRevision?: string;
 		milestone?: string | null;
 		dueDate?: string | null;
@@ -440,6 +449,16 @@ export class ApiClient {
 		return this.releaseRequest("/releases");
 	}
 
+	async syncTracker(action?: TrackerAction): Promise<TrackerSnapshot> {
+		if (this.snapshot || this.routeBase) throw new Error("Tracker requires a standalone live board.");
+		return (
+			await this.fetchWithoutRetry(`${API_BASE}/tracker`, {
+				method: "POST",
+				body: JSON.stringify(action ?? {}),
+			})
+		).json();
+	}
+
 	async fetchRelease(id: string): Promise<ReleaseDetail> {
 		return this.releaseRequest(`/releases/${encodeURIComponent(id)}`);
 	}
@@ -604,6 +623,18 @@ export class ApiClient {
 		return this.snapshot ? [] : this.fetchJson<string[]>(`${API_BASE}/participants`);
 	}
 
+	async fetchParticipantRoles(): Promise<Array<{ login: string; role: ParticipantRole | null }>> {
+		return this.snapshot ? [] : this.fetchJson(`${API_BASE}/participant-roles`);
+	}
+
+	async updateParticipantRole(login: string, role: ParticipantRole | null): Promise<void> {
+		await this.fetchWithoutRetry(`${API_BASE}/config`, {
+			method: "PUT",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ participantRole: { login, role } }),
+		});
+	}
+
 	async checkBoardIncoming(): Promise<{ incomingCount: number | null }> {
 		return this.uuidTaskRequest("/incoming", { method: "POST" });
 	}
@@ -632,26 +663,32 @@ export class ApiClient {
 		});
 	}
 
-	async updateTask(id: string, updates: TaskUpdateRequest): Promise<Task> {
+	async updateTask(
+		id: string,
+		updates: TaskUpdateRequest,
+	): Promise<Task & { commitWarning?: string; lockWarning?: string }> {
 		const url = `${API_BASE}/tasks/${encodeURIComponent(id)}`;
 		const request = { method: "PUT", body: JSON.stringify(updates) };
-		// A lost response can follow a successful write. Repeating an ask would create a second question.
-		if (updates.askQuestion || updates.answerQuestion) return (await this.fetchWithoutRetry(url, request)).json();
-		return this.fetchJson<Task>(url, request);
+		// A lost response can follow a successful write, including a new history entry.
+		return (await this.fetchWithoutRetry(url, request)).json();
 	}
 
-	async reorderTask(payload: ReorderTaskPayload): Promise<{ success: boolean; task: Task; changedTasks: Task[] }> {
-		return this.fetchJson<{ success: boolean; task: Task; changedTasks: Task[] }>(`${API_BASE}/tasks/reorder`, {
-			method: "POST",
-			body: JSON.stringify(payload),
-		});
+	async reorderTask(payload: ReorderTaskPayload): Promise<ReorderTaskResult> {
+		return (
+			await this.fetchWithoutRetry(`${API_BASE}/tasks/reorder`, {
+				method: "POST",
+				body: JSON.stringify(payload),
+			})
+		).json();
 	}
 
 	async moveTasks(payload: MoveTasksPayload): Promise<MoveTasksResult> {
-		return this.fetchJson<MoveTasksResult>(`${API_BASE}/tasks/move`, {
-			method: "POST",
-			body: JSON.stringify(payload),
-		});
+		return (
+			await this.fetchWithoutRetry(`${API_BASE}/tasks/move`, {
+				method: "POST",
+				body: JSON.stringify(payload),
+			})
+		).json();
 	}
 
 	// Not retried, for the same reason demote is not: the second attempt would target a task the
@@ -690,9 +727,11 @@ export class ApiClient {
 		return response.json();
 	}
 
-	async promoteDraft(id: string): Promise<void> {
-		const response = await this.fetchLive(`${API_BASE}/drafts/${encodeURIComponent(id)}/promote`, { method: "POST" });
-		if (!response.ok) throw new Error(`Failed to promote draft: ${response.statusText}`);
+	async promoteDraft(id: string, projectKey?: string): Promise<void> {
+		await this.fetchWithoutRetry(`${API_BASE}/drafts/${encodeURIComponent(id)}/promote`, {
+			method: "POST",
+			...(projectKey !== undefined && { body: JSON.stringify({ projectKey }) }),
+		});
 	}
 
 	async restoreDraft(id: string): Promise<void> {
@@ -778,7 +817,7 @@ export class ApiClient {
 			body: JSON.stringify(config),
 		});
 		if (!response.ok) {
-			throw new Error("Failed to update config");
+			throw await toApiError(response, "Failed to update config");
 		}
 		return response.json();
 	}

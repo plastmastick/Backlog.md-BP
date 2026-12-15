@@ -1,9 +1,10 @@
 import React from 'react';
 import { type Task } from '../../types';
-import { compareTaskIds, sortByPriority } from '../../utils/task-sorting';
+import { getPriorityRank } from '../../utils/priority-config';
 import { createStatusResolver } from '../../utils/terminal-status';
 import type { ReorderTaskPayload } from '../lib/api';
 import type { SubtaskLevels, TaskNesting } from '../lib/task-nesting';
+import type { ColumnSortMode } from '../lib/task-view';
 import { parseStoredUtcDate } from '../../utils/utc-timestamp.ts';
 import { useI18n } from '../contexts/I18nContext';
 import ActionsMenu from './ActionsMenu';
@@ -35,11 +36,14 @@ interface TaskColumnProps {
   /** The configured statuses in workflow order, for the status mark of the column. */
   statuses: string[];
   tasks: Task[];
+  sortMode?: ColumnSortMode;
+  onChangeSort?: (mode: ColumnSortMode | null) => void;
   onOpenTask: (task: Task) => void;
   /** Which tasks are subtasks of which, and the subtask levels opened on the board's cards. */
   nesting: TaskNesting;
   subtaskLevels: SubtaskLevels;
   onTaskReorder?: (payload: ReorderTaskPayload) => void;
+  onAppendTask?: (taskId: string, status: string, targetMilestone?: string | null) => void;
   dragSourceStatus?: string | null;
   dragSourceLane?: string | null;
   onDragStart?: (context: { status: string; laneId?: string | null }) => void;
@@ -56,48 +60,15 @@ interface TaskColumnProps {
   onBatchMove?: (targetStatus: string, targetMilestone?: string | null) => void;
   isSelectionDragging?: boolean;
   onSelectionDragChange?: (active: boolean) => void;
-  onQuickCreateTask?: (status: string, title: string, targetMilestone?: string | null) => Promise<void>;
+  onQuickCreateTask?: (status: string, title: string, targetMilestone?: string | null, projectKey?: string) => Promise<void>;
 }
 
-type CreatedDateSortDirection = 'asc' | 'desc';
-
-const getCreatedDateTime = (task: Task): number | null => {
-  const parsed = parseStoredUtcDate(task.createdDate ?? '');
-  return parsed ? parsed.getTime() : null;
-};
-
-const sortByCreatedDate = (tasks: Task[], direction: CreatedDateSortDirection): Task[] => {
-  return tasks.slice().sort((a, b) => {
-    const aTime = getCreatedDateTime(a);
-    const bTime = getCreatedDateTime(b);
-
-    if (aTime === null && bTime === null) {
-      return compareTaskIds(a.id, b.id);
-    }
-    if (aTime === null) {
-      return 1;
-    }
-    if (bTime === null) {
-      return -1;
-    }
-    if (aTime !== bTime) {
-      return direction === 'asc' ? aTime - bTime : bTime - aTime;
-    }
-    return compareTaskIds(a.id, b.id);
-  });
-};
-
-const sortByDueDate = (tasks: Task[]): Task[] => {
-  return tasks.slice().sort((a, b) => {
-    const aDue = a.dueDate?.trim() || null;
-    const bDue = b.dueDate?.trim() || null;
-    if (aDue === null && bDue === null) return compareTaskIds(a.id, b.id);
-    if (aDue === null) return 1;
-    if (bDue === null) return -1;
-    if (aDue !== bDue) return aDue.localeCompare(bDue);
-    return compareTaskIds(a.id, b.id);
-  });
-};
+function columnSortKey(task: Task, mode: ColumnSortMode, priorities?: string[]): string | number | undefined {
+  if (mode === 'priority') return -getPriorityRank(task.priority, priorities);
+  if (mode === 'due-date') return task.dueDate?.trim() || undefined;
+  const created = parseStoredUtcDate(task.createdDate ?? '')?.getTime();
+  return created === undefined ? undefined : mode === 'newest' ? -created : created;
+}
 
 const TaskColumn: React.FC<TaskColumnProps> = ({
   hidden,
@@ -105,10 +76,13 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   stageHeading,
   statuses,
   tasks,
+  sortMode,
+  onChangeSort,
   onOpenTask,
   nesting,
   subtaskLevels,
   onTaskReorder,
+  onAppendTask,
   dragSourceStatus,
   dragSourceLane,
   onDragStart,
@@ -136,38 +110,15 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   const title = stageHeading?.title ?? status;
   const resolveSummaryStatus = status === undefined ? createStatusResolver(statuses) : null;
   const canDropTask = status !== undefined && Boolean(onTaskReorder || onBatchMove);
-  const canReorderColumn = canDropTask && Boolean(onTaskReorder) && tasks.length > 1 && tasks.every(task => !task.branch);
-
-  const emitColumnReorder = (orderedTaskIds: string[]) => {
-    if (status === undefined || !onTaskReorder || !canReorderColumn) {
-      return;
-    }
-
-    const currentIds = tasks.map(t => t.id);
-    const hasChanged = orderedTaskIds.some((id, index) => id !== currentIds[index]);
-    const leadTaskId = orderedTaskIds[0];
-
-    if (hasChanged && leadTaskId) {
-      onTaskReorder({
-        taskId: leadTaskId,
-        targetStatus: status,
-        orderedTaskIds,
-        ...(targetMilestone !== undefined ? { targetMilestone } : {}),
-      });
-    }
-  };
-
-  const handleSortByPriority = () => {
-    emitColumnReorder(sortByPriority(tasks, priorityOrder).map(t => t.id));
-  };
-
-  const handleSortByCreatedDate = (direction: CreatedDateSortDirection) => {
-    emitColumnReorder(sortByCreatedDate(tasks, direction).map(t => t.id));
-  };
-
-  const handleSortByDueDate = () => {
-    emitColumnReorder(sortByDueDate(tasks).map(t => t.id));
-  };
+  const visibleOrder = React.useMemo(() => {
+    if (!sortMode) return tasks;
+    return tasks.map(task => ({ task, key: columnSortKey(task, sortMode, priorityOrder) })).sort((a, b) => {
+      if (a.key === b.key) return 0;
+      if (a.key === undefined) return 1;
+      if (b.key === undefined) return -1;
+      return a.key < b.key ? -1 : 1;
+    }).map(({ task }) => task);
+  }, [tasks, sortMode, priorityOrder]);
 
   const handleDrop = (e: React.DragEvent, positionOnCard?: NonNullable<typeof dropPosition>) => {
     if (status === undefined) return;
@@ -187,6 +138,15 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
     // dropped into a milestone lane lands in that milestone too.
     if (onBatchMove && selectedTaskIds && selectedTaskIds.length > 1 && selectedTaskIds.includes(droppedTaskId)) {
       onBatchMove(status, targetMilestone);
+      return;
+    }
+
+    if (sortMode) {
+      const sourceLane = e.dataTransfer.getData('text/lane');
+      // Ignore the local insertion point. With no ordered IDs, the existing move API appends in shared order.
+      if (sourceStatus !== status || (sourceLane && sourceLane !== laneId)) {
+        onAppendTask?.(droppedTaskId, status, targetMilestone);
+      }
       return;
     }
 
@@ -261,7 +221,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
   } : undefined;
 
   const handleCardDragOver = (event: React.DragEvent, taskId: string, index: number) => {
-    if (!draggedTaskId) return;
+    if (sortMode || !draggedTaskId) return;
     // Batch moves ignore the insertion position.
     if (selectedTaskIds && selectedTaskIds.length > 1 && selectedTaskIds.includes(draggedTaskId)) return;
 
@@ -292,7 +252,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
 
     return ({ shiftKey }: { shiftKey: boolean }) => {
       const anchorIndex = shiftKey && selectionAnchorId
-        ? tasks.findIndex((candidate) => candidate.id === selectionAnchorId)
+        ? visibleOrder.findIndex((candidate) => candidate.id === selectionAnchorId)
         : -1;
       if (!onSelectTaskRange || anchorIndex === -1) {
         onToggleTaskSelection(taskId);
@@ -302,7 +262,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
       const from = Math.min(anchorIndex, index);
       const to = Math.max(anchorIndex, index);
       // Skip read-only cross-branch cards, just as a direct click does.
-      const taskIds = tasks
+      const taskIds = visibleOrder
         .slice(from, to + 1)
         .filter((candidate) => !candidate.branch)
         .map((candidate) => candidate.id);
@@ -349,23 +309,26 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
             </button>
           )}
           {onCleanup && tasks.length > 0 && <CleanupButton onClick={onCleanup} />}
-          {canReorderColumn && (
+          {onChangeSort && (
             <ActionsMenu
               label={t('board.columnActions')}
               // As wide as the column header it opens under, so the board's scroll area never cuts it off.
               menuClassName="absolute inset-x-0 top-full"
               actions={[
-                { label: t('board.sortByPriority'), icon: <SortIcon path={SORT_BY_PRIORITY_ICON} />, onSelect: handleSortByPriority },
-                { label: t('board.sortByDueDate'), icon: <SortIcon path={SORT_BY_DUE_DATE_ICON} />, onSelect: handleSortByDueDate },
+                 { label: t('board.manualOrder'), checked: !sortMode, onSelect: () => onChangeSort(null) },
+                 { label: t('board.sortByPriority'), checked: sortMode === 'priority', icon: <SortIcon path={SORT_BY_PRIORITY_ICON} />, onSelect: () => onChangeSort('priority') },
+                 { label: t('board.sortByDueDate'), checked: sortMode === 'due-date', icon: <SortIcon path={SORT_BY_DUE_DATE_ICON} />, onSelect: () => onChangeSort('due-date') },
                 {
                   label: t('board.sortByCreatedOldest'),
                   icon: <SortIcon path={SORT_BY_OLDEST_ICON} />,
-                  onSelect: () => handleSortByCreatedDate('asc'),
+                  checked: sortMode === 'oldest',
+                  onSelect: () => onChangeSort('oldest'),
                 },
                 {
                   label: t('board.sortByCreatedNewest'),
                   icon: <SortIcon path={SORT_BY_NEWEST_ICON} />,
-                  onSelect: () => handleSortByCreatedDate('desc'),
+                  checked: sortMode === 'newest',
+                  onSelect: () => onChangeSort('newest'),
                 },
               ]}
             />
@@ -374,7 +337,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
       </div>}
 
       <div className="space-y-2">
-        {tasks.map((task, index) => {
+        {visibleOrder.map((task, index) => {
           const taskStatus = status ?? resolveSummaryStatus?.(task.status) ?? task.status;
           return <div
             key={task.id}
@@ -387,7 +350,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
             } : undefined}
           >
             {/* Drop indicator for before this task */}
-            {dropPosition?.index === index && dropPosition.position === 'before' && (
+            {!sortMode && dropPosition?.index === index && dropPosition.position === 'before' && (
               <div data-drop-indicator className="mb-2 h-1 animate-pulse rounded-circle bg-accent-strong" />
             )}
 
@@ -411,7 +374,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
             />
 
             {/* Drop indicator for after this task */}
-            {dropPosition?.index === index && dropPosition.position === 'after' && (
+            {!sortMode && dropPosition?.index === index && dropPosition.position === 'after' && (
               <div data-drop-indicator className="mt-2 h-1 animate-pulse rounded-circle bg-accent-strong" />
             )}
           </div>;
@@ -439,7 +402,7 @@ const TaskColumn: React.FC<TaskColumnProps> = ({
           isOpen={isQuickAdding}
           onOpen={() => setIsQuickAdding(true)}
           onClose={() => setIsQuickAdding(false)}
-          onSubmit={(draftTitle) => onQuickCreateTask(status, draftTitle, targetMilestone)}
+          onSubmit={(draftTitle, projectKey) => onQuickCreateTask(status, draftTitle, targetMilestone, projectKey)}
         />
       )}
     </div>

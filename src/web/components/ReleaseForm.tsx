@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom";
 import type { ReleaseComponent } from "../../types/release";
 import { canonicalTaskId } from "../../utils/task-id";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
+import { useI18n } from "../contexts/I18nContext";
 import { releaseErrorMessage, useReleaseRead } from "../hooks/useReleaseRead";
 import type { ApiClient } from "../lib/api";
 import { APP_PAGES } from "../lib/app-pages";
@@ -10,7 +11,7 @@ import { PageHeader } from "./PageHeader";
 import { Button, ButtonLink, INPUT_FIELD, PlusIcon } from "./ui";
 
 const releasesPath = APP_PAGES.releases.path;
-const componentFields = { name: "Компонент", tag: "Тег", rollback: "Версия отката" } as const;
+const componentFields = { name: "release.component", tag: "release.tag", rollback: "release.rollbackVersion" } as const;
 const componentKeys = ["name", "tag", "rollback"] as const;
 
 export function releasePath(id: string) {
@@ -18,12 +19,13 @@ export function releasePath(id: string) {
 }
 
 export function ReleaseReadError({ title, message, retry }: { title: string; message: string; retry: () => void }) {
+	const { t } = useI18n();
 	return (
 		<div className="space-y-2">
 			<p role="alert" className="text-blocked wrap-anywhere">
 				{title}: {message}
 			</p>
-			<Button onClick={retry}>Повторить</Button>
+			<Button onClick={retry}>{t("common.retry")}</Button>
 		</div>
 	);
 }
@@ -64,6 +66,7 @@ export function ReleaseTaskPicker({
 	onChange: (ids: string[]) => void;
 	excluded?: ReadonlySet<string>;
 }) {
+	const { t } = useI18n();
 	const { result, retry } = useReleaseRead(fetchPublishedTasks);
 	const [query, setQuery] = useState("");
 	const term = query.trim().toLowerCase();
@@ -73,18 +76,18 @@ export function ReleaseTaskPicker({
 		<div className="space-y-2">
 			{result.state === "loading" && (
 				<p role="status" className="text-ink-3">
-					Загрузка задач…
+					{t("tasks.loadingTasks")}
 				</p>
 			)}
 			{result.state === "error" && (
-				<ReleaseReadError title="Не удалось загрузить задачи" message={result.message} retry={retry} />
+				<ReleaseReadError title={t("release.tasksFailed")} message={releaseErrorMessage(result.error)} retry={retry} />
 			)}
 			{result.state === "ready" &&
 				(tasks.length === 0 ? (
-					<p className="text-ink-3">Нет доступных задач для выбора.</p>
+					<p className="text-ink-3">{t("release.noAvailableTasks")}</p>
 				) : (
 					<>
-						<ReleaseField label="Поиск по ID или названию">
+						<ReleaseField label={t("release.searchTasks")}>
 							<input
 								type="search"
 								value={query}
@@ -93,7 +96,7 @@ export function ReleaseTaskPicker({
 							/>
 						</ReleaseField>
 						{matches.length === 0 ? (
-							<p className="text-ink-3">Задачи не найдены.</p>
+							<p className="text-ink-3">{t("release.noMatchedTasks")}</p>
 						) : (
 							<ul className="max-h-64 divide-y divide-line-soft overflow-y-auto rounded-control border border-line">
 								{matches.map(({ id, title }) => (
@@ -117,12 +120,13 @@ export function ReleaseTaskPicker({
 						)}
 					</>
 				))}
-			{selected.length > 0 && <p className="text-[13px] text-ink-2 wrap-anywhere">Выбраны: {selected.join(", ")}</p>}
+			{selected.length > 0 && <p className="text-[13px] text-ink-2 wrap-anywhere">{t("release.selected", { ids: selected.join(", ") })}</p>}
 		</div>
 	);
 }
 
 function ComponentFields({ side, label }: { side: "frontend" | "backend"; label: string }) {
+	const { t } = useI18n();
 	const [rows, setRows] = useState<number[]>([]);
 	const nextRow = useRef(0);
 	return (
@@ -131,7 +135,7 @@ function ComponentFields({ side, label }: { side: "frontend" | "backend"; label:
 			{rows.map((id, index) => (
 				<div key={id} className="grid gap-2 border-b border-line-soft pb-3 sm:grid-cols-3">
 					{componentKeys.map((key) => (
-						<ReleaseField key={key} label={componentFields[key]}>
+						<ReleaseField key={key} label={t(componentFields[key])}>
 							<input name={`${side}.${key}`} className={INPUT_FIELD} />
 						</ReleaseField>
 					))}
@@ -139,22 +143,26 @@ function ComponentFields({ side, label }: { side: "frontend" | "backend"; label:
 						<Button
 							size="sm"
 							variant="quiet"
-							aria-label={`${label}: удалить строку ${index + 1}`}
+							aria-label={t("release.removeNamedRow", { section: label, index: index + 1 })}
 							onClick={() => setRows(rows.filter((row) => row !== id))}
 						>
-							Удалить строку
+							{t("release.removeRow")}
 						</Button>
 					</div>
 				</div>
 			))}
 			<Button size="sm" leadingIcon={<PlusIcon />} onClick={() => setRows([...rows, nextRow.current++])}>
-				Добавить компонент
+				{t("release.addComponent")}
 			</Button>
 		</fieldset>
 	);
 }
 
-function componentRows(form: FormData, side: "frontend" | "backend", label: string): ReleaseComponent[] {
+class IncompleteComponent extends Error {
+	constructor(readonly side: "frontend" | "backend", readonly index: number) { super(); }
+}
+
+function componentRows(form: FormData, side: "frontend" | "backend"): ReleaseComponent[] {
 	const names = form.getAll(`${side}.name`);
 	const tags = form.getAll(`${side}.tag`);
 	const rollbacks = form.getAll(`${side}.rollback`);
@@ -166,7 +174,7 @@ function componentRows(form: FormData, side: "frontend" | "backend", label: stri
 		};
 		if (!row.name && !row.tag && !row.rollback) return [];
 		if (!row.name || !row.tag || !row.rollback) {
-			throw new Error(`${label}, строка ${index + 1}: укажите компонент, тег и версию отката.`);
+			throw new IncompleteComponent(side, index + 1);
 		}
 		return [row];
 	});
@@ -178,10 +186,14 @@ export function releaseHttpUrl(value: string) {
 }
 
 export function ReleaseCreatePage() {
+	const { t } = useI18n();
 	const { apiClient } = useBrowserAccess();
 	const [taskIds, setTaskIds] = useState<string[]>([]);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ key: "release.requiredFields" | "release.invalidUrl" } | { component: IncompleteComponent } | { diagnostic: string } | null>(null);
+	const message = error && ("key" in error ? t(error.key) : "component" in error
+		? t("release.incompleteComponent", { section: t(`release.${error.component.side}`), index: error.component.index })
+		: error.diagnostic);
 	const [createdId, setCreatedId] = useState<string | null>(null);
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
@@ -194,13 +206,17 @@ export function ReleaseCreatePage() {
 		const description = value("description");
 		const plannedDate = value("plannedDate");
 		setError(null);
+		if (!project || !deploymentUrl || !description || !plannedDate) {
+			setError({ key: "release.requiredFields" });
+			return;
+		}
+		if (!releaseHttpUrl(deploymentUrl)) {
+			setError({ key: "release.invalidUrl" });
+			return;
+		}
 		try {
-			if (!project || !deploymentUrl || !description || !plannedDate)
-				throw new Error("Заполните все обязательные поля.");
-			if (!releaseHttpUrl(deploymentUrl))
-				throw new Error("Введите абсолютный URL выкатки с протоколом HTTP или HTTPS.");
-			const frontend = componentRows(form, "frontend", "Фронт");
-			const backend = componentRows(form, "backend", "Бэк");
+			const frontend = componentRows(form, "frontend");
+			const backend = componentRows(form, "backend");
 			setBusy(true);
 			const created = await apiClient.createRelease({
 				project,
@@ -213,7 +229,7 @@ export function ReleaseCreatePage() {
 			});
 			setCreatedId(created.id);
 		} catch (reason) {
-			setError(releaseErrorMessage(reason));
+			setError(reason instanceof IncompleteComponent ? { component: reason } : { diagnostic: releaseErrorMessage(reason) });
 		} finally {
 			setBusy(false);
 		}
@@ -222,19 +238,19 @@ export function ReleaseCreatePage() {
 	if (createdId) return <Navigate to={releasePath(createdId)} replace />;
 	return (
 		<>
-			<PageHeader title="Создать релиз">
-				<ButtonLink to={releasesPath}>К списку релизов</ButtonLink>
+			<PageHeader title={t("release.create")}>
+				<ButtonLink to={releasesPath}>{t("release.back")}</ButtonLink>
 			</PageHeader>
 			<form onSubmit={submit} className="panel-gutter max-w-4xl py-5">
 				<fieldset disabled={busy} className="min-w-0 space-y-4">
 					<div className="grid gap-3 sm:grid-cols-2">
-						<ReleaseField label="Проект">
+						<ReleaseField label={t("common.project")}>
 							<input name="project" required className={INPUT_FIELD} />
 						</ReleaseField>
-						<ReleaseField label="URL выкатки">
+						<ReleaseField label={t("release.deploymentUrl")}>
 							<input name="deploymentUrl" type="url" required className={INPUT_FIELD} />
 						</ReleaseField>
-						<ReleaseField label="Плановая дата">
+						<ReleaseField label={t("release.plannedDate")}>
 							<input
 								name="plannedDate"
 								type="date"
@@ -245,22 +261,22 @@ export function ReleaseCreatePage() {
 							/>
 						</ReleaseField>
 					</div>
-					<ReleaseField label="Краткое описание">
+					<ReleaseField label={t("release.description")}>
 						<textarea name="description" required rows={3} className={`${INPUT_FIELD} h-auto py-2`} />
 					</ReleaseField>
-					<ComponentFields side="frontend" label="Фронт" />
-					<ComponentFields side="backend" label="Бэк" />
+					<ComponentFields side="frontend" label={t("release.frontend")} />
+					<ComponentFields side="backend" label={t("release.backend")} />
 					<fieldset className="min-w-0 space-y-2 rounded-control border border-line p-3">
-						<legend className="px-1 text-sm font-medium">Задачи релиза</legend>
+						<legend className="px-1 text-sm font-medium">{t("release.tasks")}</legend>
 						<ReleaseTaskPicker selected={taskIds} onChange={setTaskIds} />
 					</fieldset>
-					{error && (
+					{message && (
 						<p role="alert" className="text-blocked wrap-anywhere">
-							{error}
+							{message}
 						</p>
 					)}
 					<Button type="submit" variant="primary">
-						{busy ? "Сохранение…" : "Создать релиз"}
+						{t(busy ? "common.savingEllipsis" : "release.create")}
 					</Button>
 				</fieldset>
 			</form>

@@ -3,10 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { $ } from "bun";
 import { Core } from "../core/backlog.ts";
 import { runBacklogTuiShell } from "../ui/app-shell.ts";
 import { getTuiTheme, setTuiColorMode, tuiFg } from "../ui/theme.ts";
 import { createProgram, createScreen, type ScreenInterface } from "../ui/tui.ts";
+import { getTestCliPath } from "./test-cli.ts";
 import { initializeFilesystemTestProject } from "./test-utils.ts";
 
 const KEY_SEQUENCES: Record<"tab" | "S-tab" | "escape" | "enter", string> = {
@@ -446,6 +448,192 @@ describe("Backlog TUI 2.0 9-tab shell, mouse parity, and terminal-adaptive theme
 			harness.destroy();
 		}
 	});
+
+	it("adds a DoD default from open Settings without overwriting newer CLI settings", async () => {
+		const harness = createHeadlessHarness(148, 38);
+		const shell = runBacklogTuiShell({ core, initialTab: "settings", screen: harness.screen, exitOnQuit: false });
+		const cli = (...args: string[]) => $`bun ${getTestCliPath()} ${args}`.cwd(testDir).quiet().nothrow();
+		try {
+			await harness.waitFor(() => harness.getText().includes("Configuration Summary"));
+			harness.typeText("+");
+			await harness.waitFor(() => harness.getText().includes("Add Definition of Done Default"));
+
+			const catalog = [{ key: "sample", name: "Sample project", code: "SMP" }];
+			const colors = { bug: "#123456" };
+			for (const [key, value] of [
+				["board_projects", JSON.stringify(catalog)],
+				["task_type_colors", JSON.stringify(colors)],
+				["defaultPort", "7342"],
+			] as const) {
+				const result = await cli("config", "set", key, value);
+				expect(result.exitCode, result.stderr.toString()).toBe(0);
+			}
+			const externalConfig = await core.filesystem.loadConfig({ useCache: false });
+			if (!externalConfig) throw new Error("Missing fixture settings");
+			const participantRoles = { "@sample-user": "QA" } as const;
+			await core.filesystem.saveConfig({
+				...externalConfig,
+				participantRoles,
+				definitionOfDone: ["Sample item from another editor"],
+			});
+
+			harness.typeText("Verify the sample result");
+			harness.press("enter");
+			await harness.waitFor(() => harness.getText().includes("Added Definition of Done item."));
+			const saved = await core.filesystem.loadConfig({ useCache: false });
+			expect(saved).toEqual({
+				...externalConfig,
+				boardProjects: catalog,
+				taskTypeColors: colors,
+				participantRoles,
+				defaultPort: 7342,
+				definitionOfDone: ["Sample item from another editor", "Verify the sample result"],
+			});
+			const rejected = await cli("task", "create", "Sample requires a project");
+			expect(rejected.exitCode).toBe(1);
+			expect(rejected.stderr.toString()).toContain("Choose a board project");
+			expect(await core.filesystem.listTasks()).toEqual([]);
+		} finally {
+			harness.typeText("q");
+			harness.destroy();
+			await shell;
+		}
+	});
+
+	it.each([false, true])(
+		"creates an Overview task using the project picker only when configured (%s)",
+		async (withCatalog) => {
+			const config = await core.filesystem.loadConfig();
+			if (!config) throw new Error("Missing fixture settings");
+			const boardProjects = [{ key: "sample", name: "Sample project", code: "SMP" }];
+			if (withCatalog) await core.filesystem.saveConfig({ ...config, boardProjects });
+			const harness = createHeadlessHarness(148, 38);
+			const shell = runBacklogTuiShell({ core, initialTab: "overview", screen: harness.screen, exitOnQuit: false });
+			try {
+				await harness.waitFor(() => harness.getText().includes("N New Task"));
+				harness.typeText("n");
+				await harness.waitFor(() => harness.getText().includes("Create task"));
+				await Bun.sleep(30);
+				harness.typeText("Sample TUI task");
+				await harness.waitFor(() => harness.getText().includes("Sample TUI task"));
+				const row = harness.getLines().findIndex((line) => line.includes("Create task"));
+				const col = harness.getLine(row).indexOf("Create task");
+				const submit = () => harness.click(col + 2, row);
+				submit();
+				if (withCatalog) {
+					await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+					harness.press("escape");
+					await harness.waitFor(() => !harness.getText().includes("Choose a board project"));
+					expect(harness.getText()).toContain("Sample TUI task");
+					expect(await core.filesystem.listTasks()).toEqual([]);
+					submit();
+					await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+					await core.filesystem.saveConfig({
+						...config,
+						boardProjects: [{ key: "other", name: "Other project", code: "OTH" }],
+					});
+					harness.press("enter");
+					await harness.waitFor(() => harness.getText().includes("configured board project"));
+					expect(harness.getText()).toContain("Sample TUI task");
+					expect(await core.filesystem.listTasks()).toEqual([]);
+					await core.filesystem.saveConfig({ ...config, boardProjects });
+					submit();
+					await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+					harness.press("enter");
+				}
+				await harness.waitFor(() => harness.getText().includes("Created TASK-"));
+				const tasks = await core.filesystem.listTasks();
+				expect(tasks).toHaveLength(1);
+				expect(tasks[0]?.title).toBe("Sample TUI task");
+				expect(tasks[0]?.projectKey).toBe(withCatalog ? "sample" : undefined);
+			} finally {
+				harness.destroy();
+				await shell;
+			}
+		},
+	);
+
+	it("keeps a draft unchanged when its project picker is canceled or promotion is refused", async () => {
+		const config = await core.filesystem.loadConfig();
+		if (!config) throw new Error("Missing fixture settings");
+		const draft = await core.createTaskFromInput(
+			{ title: "Sample draft", status: "Draft", description: "Sample draft body" },
+			false,
+		);
+		if (!draft.filePath) throw new Error("Missing draft path");
+		const original = await Bun.file(draft.filePath).text();
+		const projects = [{ key: "sample", name: "Sample project", code: "SMP" }];
+		await core.filesystem.saveConfig({ ...config, boardProjects: projects });
+		const harness = createHeadlessHarness(148, 38);
+		const shell = runBacklogTuiShell({ core, initialTab: "drafts", screen: harness.screen, exitOnQuit: false });
+		const choose = async () => {
+			harness.typeText("p");
+			await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+		};
+		try {
+			await harness.waitFor(() => harness.getText().includes(draft.task.id));
+			await choose();
+			harness.press("escape");
+			await harness.waitFor(() => !harness.getText().includes("Choose a board project"));
+			expect(await Bun.file(draft.filePath).text()).toBe(original);
+			await choose();
+			await core.filesystem.saveConfig({
+				...config,
+				boardProjects: [{ key: "other", name: "Other project", code: "OTH" }],
+			});
+			harness.press("enter");
+			await harness.waitFor(() => harness.getText().includes("configured board project"));
+			expect(await Bun.file(draft.filePath).text()).toBe(original);
+			expect(await core.filesystem.listTasks()).toEqual([]);
+			await core.filesystem.saveConfig({ ...config, boardProjects: projects });
+			await choose();
+			harness.press("enter");
+			await harness.waitFor(() => harness.getText().includes("Promoted"));
+			expect(await core.filesystem.listDrafts()).toEqual([]);
+			expect(await core.filesystem.listTasks()).toMatchObject([
+				{ title: "Sample draft", description: "Sample draft body", projectKey: "sample" },
+			]);
+		} finally {
+			harness.destroy();
+			await shell;
+		}
+	});
+
+	it.each([false, true])(
+		"promotes without a project picker when not needed (child with catalog: %s)",
+		async (child) => {
+			let parentTaskId: string | undefined;
+			if (child) {
+				const config = await core.filesystem.loadConfig();
+				if (!config) throw new Error("Missing fixture settings");
+				await core.filesystem.saveConfig({
+					...config,
+					boardProjects: [
+						{ key: "sample", name: "Sample project", code: "SMP" },
+						{ key: "other", name: "Other project", code: "OTH" },
+					],
+				});
+				parentTaskId = (await core.createTaskFromInput({ title: "Sample parent", projectKey: "sample" }, false)).task
+					.id;
+			}
+			const draft = await core.createTaskFromInput({ title: "Sample promotion", status: "Draft", parentTaskId }, false);
+			const harness = createHeadlessHarness(148, 38);
+			const shell = runBacklogTuiShell({ core, initialTab: "drafts", screen: harness.screen, exitOnQuit: false });
+			try {
+				await harness.waitFor(() => harness.getText().includes(draft.task.id));
+				harness.typeText("p");
+				await harness.waitFor(() => harness.getText().includes("Promoted"));
+				const promoted = (await core.filesystem.listTasks()).find(({ title }) => title === draft.task.title);
+				expect(promoted).toBeDefined();
+				expect(promoted?.parentTaskId).toBe(parentTaskId);
+				expect(promoted?.projectKey).toBe(child ? "sample" : undefined);
+				expect(await core.filesystem.listDrafts()).toEqual([]);
+			} finally {
+				harness.destroy();
+				await shell;
+			}
+		},
+	);
 
 	it("renders empty-project welcome instructions in Overview and toggles the Splash & Guides popup via 0 and mouse clicks", async () => {
 		const harness = createHeadlessHarness(148, 38);

@@ -4,7 +4,7 @@ import { copyToClipboard } from "../../utils/clipboard.ts";
 import { sortTasks } from "../../utils/task-sorting.ts";
 import { ActionBar, createInlineActionStrip } from "../components/action-bar.ts";
 import { openConfirmPopup } from "../components/confirm-popup.ts";
-import { openTaskComposer } from "../components/task-composer.ts";
+import { chooseBoardProject, openTaskComposer } from "../components/task-composer.ts";
 import { openTextPromptPopup } from "../components/text-prompt-popup.ts";
 import { formatPriorityMarker } from "../priority-marker.ts";
 import { formatEditTaskOutcomeNotice } from "../task-lifecycle.ts";
@@ -275,7 +275,18 @@ export async function mountDraftsTab(
 		runModal(async () => {
 			const current = selectedDraft();
 			if (!current || showArchived) return;
-			const ok = await ctx.core.promoteDraft(current.id);
+			const draft = await ctx.core.filesystem.loadDraft(current.id);
+			if (!draft) return;
+			let projectKey: string | undefined;
+			if (!draft.parentTaskId && !draft.projectKey) {
+				const projects = (await ctx.core.filesystem.loadConfig({ useCache: false }))?.boardProjects;
+				if (projects?.length) {
+					const selected = await chooseBoardProject(ctx.screen, projects);
+					if (selected === null) return;
+					projectKey = selected;
+				}
+			}
+			const ok = await ctx.core.promoteDraft(current.id, undefined, projectKey);
 			if (ok) {
 				ctx.onDataChanged?.();
 				await reload();

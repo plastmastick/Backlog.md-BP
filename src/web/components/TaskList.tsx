@@ -5,6 +5,7 @@ import { newestOpenQuestion } from "../../utils/task-questions.ts";
 import { findTopLevelTasks } from "../../utils/task-subtasks.ts";
 import { getTerminalStatus } from "../../utils/terminal-status.ts";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabel } from "../contexts/ProjectContext";
 import {
 	readSubtaskLevel,
 	type SubtaskLevels,
@@ -226,7 +227,9 @@ function TaskRow(props: TaskRowProps) {
 	const layout = isTopLevel ? ROW_LAYOUTS.topLevel : ROW_LAYOUTS.subtask;
 	const { t } = useI18n();
 	const visibleSubtasks = nesting.visible.subtasksOf(task);
-	const openLabel = task.title ? t("common.openItem", { id: task.id, title: task.title }) : t("common.openId", { id: task.id });
+	const taskLabel = useBoardTaskLabel(task);
+	const originalId = taskLabel === task.id ? undefined : task.id;
+	const openLabel = task.title ? t("common.openItem", { id: taskLabel, title: task.title }) : t("common.openId", { id: taskLabel });
 
 	// The title with the open-questions mark and the subtask marker after it, and in the Needs feedback view the
 	// question line under it. A subtask at the top of its group is listed apart from its parent, so its title starts
@@ -275,8 +278,8 @@ function TaskRow(props: TaskRowProps) {
 				</span>
 				{isTopLevel ? (
 					<>
-						<span className="font-mono text-xs leading-5 font-medium text-ink-3" style={{ width: idWidth }}>
-							{task.id}
+						<span className="font-mono text-xs leading-5 font-medium text-ink-3" title={originalId} style={{ width: idWidth, minWidth: `${taskLabel.length}ch` }}>
+							{taskLabel}
 						</span>
 						<span className="flex h-5 items-center">
 							<StatusMark status={task.status} statuses={statuses} />
@@ -294,7 +297,7 @@ function TaskRow(props: TaskRowProps) {
 							<span className="flex h-5 items-center">
 								<StatusMark status={task.status} statuses={statuses} />
 							</span>
-							<span className="font-mono text-xs leading-5 font-medium whitespace-nowrap text-ink-3">{task.id}</span>
+							<span className="font-mono text-xs leading-5 font-medium whitespace-nowrap text-ink-3" title={originalId}>{taskLabel}</span>
 							<div className="min-w-0 grow basis-48 @5xl:basis-auto">{titleCell}</div>
 						</div>
 					</>

@@ -1,4 +1,5 @@
-import { link, lstat, mkdtemp, rename, rmdir, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { type FileHandle, link, lstat, mkdtemp, open, rename, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
 import { type ContentRecordKind, EntityType, type Task } from "../types/index.ts";
@@ -613,13 +614,55 @@ interface PreparedRepairItem {
 	content: string;
 	stagedPath: string;
 	backupPath: string;
+	mode?: number;
+	verifySource?: () => Promise<void>;
 }
 
-async function runStagedRepairTransaction(
+async function checkRepairLinks(item: PreparedRepairItem): Promise<void> {
+	const name = `.backlog-link-probe-${randomUUID()}`;
+	const backupProbe = join(dirname(item.backupPath), `${name}-backup`);
+	const targetProbe = join(dirname(item.targetPath), `${name}-install`);
+	const sourceProbe = join(dirname(item.sourcePath), `${name}-restore`);
+	const owned: Array<{ path: string; identity: FileOwnershipIdentity }> = [];
+	const issues: string[] = [];
+	try {
+		const replacement = await readFileOwnershipIdentity(item.stagedPath);
+		await link(item.stagedPath, targetProbe);
+		owned.push({ path: targetProbe, identity: replacement });
+		// Link the original inode through the recovery directory, as rollback will do after the move.
+		const original = await readFileOwnershipIdentity(item.sourcePath);
+		await link(item.sourcePath, backupProbe);
+		owned.push({ path: backupProbe, identity: original });
+		if (!isSameOwnedFile(original, await readFileOwnershipIdentity(backupProbe))) {
+			throw new Error("The original task changed during hard link preparation.");
+		}
+		await link(backupProbe, sourceProbe);
+		owned.push({ path: sourceProbe, identity: original });
+	} catch (error) {
+		issues.push(errorMessage(error));
+	}
+	for (const { path, identity } of owned.reverse()) {
+		try {
+			if (isSameOwnedFile(identity, await readFileOwnershipIdentity(path))) await unlink(path);
+			else issues.push("A hard link probe changed unexpectedly and was left in place.");
+		} catch (error) {
+			issues.push(`Could not clean up a hard link probe: ${errorMessage(error)}`);
+		}
+	}
+	if (issues.length > 0) {
+		throw new Error(
+			`Cannot prepare hard links for installation and recovery. No task files were moved: ${issues.join("; ")}`,
+		);
+	}
+}
+
+/** @internal Install a batch with ownership-aware rollback and adjacent recovery backups. */
+export async function runStagedRepairTransaction(
 	rootDir: string,
 	prepared: PreparedRepairItem[],
 	verifyAfterInstall: () => Promise<void>,
 	installFileOption?: (stagedPath: string, targetPath: string, index: number) => Promise<void>,
+	writeReplacement?: (file: FileHandle, content: string) => Promise<void>,
 ): Promise<void> {
 	const staged: string[] = [];
 	const stagedIdentities = new Map<string, FileOwnershipIdentity>();
@@ -632,11 +675,24 @@ async function runStagedRepairTransaction(
 		});
 	try {
 		for (const item of prepared) {
-			await Bun.write(item.stagedPath, item.content);
+			const file = await open(item.stagedPath, "wx", item.mode);
+			// After exclusive creation, this path is ours even if preparing its contents fails.
 			staged.push(item.stagedPath);
+			try {
+				if (writeReplacement) await writeReplacement(file, item.content);
+				else await file.writeFile(item.content);
+				if (item.mode !== undefined) await file.sync();
+			} finally {
+				await file.close();
+			}
 			stagedIdentities.set(item.stagedPath, await readFileOwnershipIdentity(item.stagedPath));
 		}
 		for (const item of prepared) {
+			await item.verifySource?.();
+			await checkRepairLinks(item);
+		}
+		for (const item of prepared) {
+			await item.verifySource?.();
 			await rename(item.sourcePath, item.backupPath);
 			backups.push({ sourcePath: item.sourcePath, backupPath: item.backupPath });
 		}

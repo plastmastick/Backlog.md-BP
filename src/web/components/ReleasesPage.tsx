@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import type { Release, ReleaseComponent, ReleaseDetail } from "../../types/release";
 import { canonicalTaskId } from "../../utils/task-id";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
+import { useI18n } from "../contexts/I18nContext";
 import { releaseErrorMessage, useReleaseRead } from "../hooks/useReleaseRead";
 import { ApiError, type ReleaseGenerationKind } from "../lib/api";
 import { APP_PAGES } from "../lib/app-pages";
@@ -13,12 +14,13 @@ import { Button, ButtonLink, INPUT_FIELD, PlusIcon } from "./ui";
 const releasesPage = APP_PAGES.releases;
 const displayDate = (release: Release) =>
 	release.status === "completed" ? release.completedDate : release.plannedDate;
-const releaseDateLabel = (release: Release) => (release.status === "completed" ? "Фактическая дата" : "Плановая дата");
+const releaseDateLabel = (release: Release) => (release.status === "completed" ? "release.actualDate" : "release.plannedDate");
 
 function ReleaseStatus({ status }: { status: Release["status"] }) {
+	const { t } = useI18n();
 	return (
 		<span className="w-fit rounded-chip border border-line bg-surface-2 px-2 py-0.5 text-xs text-ink-2">
-			{status === "open" ? "Открыт" : "Завершён"}
+			{t(status === "open" ? "release.open" : "release.completed")}
 		</span>
 	);
 }
@@ -33,6 +35,7 @@ function ReleaseDate({ release }: { release: Release }) {
 }
 
 export function ReleasesPage() {
+	const { t } = useI18n();
 	const { result, retry } = useReleaseRead((api) => api.fetchReleases());
 	const releases =
 		result.state === "ready"
@@ -42,25 +45,25 @@ export function ReleasesPage() {
 			: [];
 	return (
 		<>
-			<PageHeader title={releasesPage.label}>
+			<PageHeader title={t(releasesPage.labelKey)}>
 				<div>
 					<ButtonLink to={`${releasesPage.path}/new`} variant="primary" leadingIcon={<PlusIcon />}>
-						Создать релиз
+						{t("release.create")}
 					</ButtonLink>
 				</div>
 			</PageHeader>
 			<div className="panel-gutter max-w-4xl py-5">
 				{result.state === "loading" && (
 					<p role="status" className="text-ink-3">
-						Загрузка релизов…
+						{t("release.loadingList")}
 					</p>
 				)}
 				{result.state === "error" && (
-					<ReleaseReadError title="Не удалось загрузить релизы" message={result.message} retry={retry} />
+					<ReleaseReadError title={t("release.loadFailed")} message={releaseErrorMessage(result.error)} retry={retry} />
 				)}
 				{result.state === "ready" &&
 					(releases.length === 0 ? (
-						<p className="text-ink-3">Релизов пока нет.</p>
+						<p className="text-ink-3">{t("release.empty")}</p>
 					) : (
 						<ul className="overview-card divide-y divide-line-soft">
 							{releases.map((release) => (
@@ -74,7 +77,7 @@ export function ReleasesPage() {
 											<span className="font-mono text-xs text-ink-3">{release.id}</span>
 										</span>
 										<span className="text-[13px] text-ink-2">
-											{releaseDateLabel(release)}: <ReleaseDate release={release} />
+											{t(releaseDateLabel(release))}: <ReleaseDate release={release} />
 										</span>
 										<ReleaseStatus status={release.status} />
 									</Link>
@@ -88,6 +91,7 @@ export function ReleasesPage() {
 }
 
 function ReleaseComponents({ title, components }: { title: string; components: ReleaseComponent[] }) {
+	const { t } = useI18n();
 	return (
 		<section className="overview-card min-w-0 space-y-2 p-3">
 			<h2 className="section-caption">{title}</h2>
@@ -97,31 +101,32 @@ function ReleaseComponents({ title, components }: { title: string; components: R
 						<li key={index} className="py-1.5 text-sm wrap-anywhere">
 							<span className="font-medium">{name}</span> <code>{tag}</code>{" "}
 							<span className="text-ink-2">
-								(откат <code>{rollback}</code>)
+								({t("release.rollback")} <code>{rollback}</code>)
 							</span>
 						</li>
 					))}
 				</ul>
 			) : (
-				<p className="text-sm text-ink-3">Компонентов нет.</p>
+				<p className="text-sm text-ink-3">{t("release.noComponents")}</p>
 			)}
 		</section>
 	);
 }
 
 function ReleaseOverview({ release }: { release: Release }) {
+	const { t } = useI18n();
 	const url = releaseHttpUrl(release.deploymentUrl);
 	return (
 		<>
 			<div className="flex flex-wrap items-center gap-x-4 gap-y-1">
 				<ReleaseStatus status={release.status} />
 				<span className="text-sm text-ink-2">
-					{releaseDateLabel(release)}: <ReleaseDate release={release} />
+					{t(releaseDateLabel(release))}: <ReleaseDate release={release} />
 				</span>
 			</div>
 			<dl className="space-y-3 text-sm">
 				<div>
-					<dt className="font-medium text-ink-2">Задача выкатки</dt>
+					<dt className="font-medium text-ink-2">{t("release.deploymentUrl")}</dt>
 					<dd className="wrap-anywhere">
 						{url ? (
 							<a href={url} className="rounded-sm underline focus-ring">
@@ -133,13 +138,13 @@ function ReleaseOverview({ release }: { release: Release }) {
 					</dd>
 				</div>
 				<div>
-					<dt className="font-medium text-ink-2">Краткое описание</dt>
+					<dt className="font-medium text-ink-2">{t("release.description")}</dt>
 					<dd className="whitespace-pre-wrap wrap-anywhere">{release.description}</dd>
 				</div>
 			</dl>
 			<div className="grid gap-3 sm:grid-cols-2">
-				<ReleaseComponents title="Фронт" components={release.frontend} />
-				<ReleaseComponents title="Бэк" components={release.backend} />
+				<ReleaseComponents title={t("release.frontend")} components={release.frontend} />
+				<ReleaseComponents title={t("release.backend")} components={release.backend} />
 			</div>
 		</>
 	);
@@ -157,22 +162,23 @@ function generationFailure(error: unknown): GenerationFailure {
 
 const generationLabels = {
 	log: {
-		title: "Релиз-лог",
-		action: "Сформировать описание релиза",
-		empty: "Релиз-лог ещё не сформирован.",
-		copy: "Скопировать релиз-лог",
-		missing: "Нет Jira-снимка",
+		title: "release.logTitle",
+		action: "release.generateLog",
+		empty: "release.logEmpty",
+		copy: "release.copyLog",
+		missing: "release.missingJira",
 	},
 	checks: {
-		title: "Шаги проверки",
-		action: "Сформировать шаги проверки",
-		empty: "Шаги проверки ещё не сформированы.",
-		copy: "Скопировать шаги проверки",
-		missing: "Нет шагов проверки",
+		title: "release.checksTitle",
+		action: "release.generateChecks",
+		empty: "release.checksEmpty",
+		copy: "release.copyChecks",
+		missing: "release.missingChecks",
 	},
-};
+} as const;
 
 function CopyText({ text, action }: { text: string; action: string }) {
+	const { t } = useI18n();
 	const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 	async function copy() {
 		try {
@@ -192,11 +198,11 @@ function CopyText({ text, action }: { text: string; action: string }) {
 				{notice?.text === text &&
 					(notice.ok ? (
 						<span role="status" className="text-sm text-ink-2">
-							Скопировано.
+							{t("release.copied")}
 						</span>
 					) : (
 						<span role="alert" className="text-sm text-blocked">
-							Не удалось скопировать. Выделите текст и скопируйте вручную.
+							{t("release.copyFailed")}
 						</span>
 					))}
 			</div>
@@ -219,19 +225,20 @@ function GeneratedText({
 	disabled: boolean;
 	onGenerate: () => void;
 }) {
+	const { t } = useI18n();
 	const labels = generationLabels[kind];
 	return (
-		<section aria-label={labels.title} className="overview-card min-w-0 space-y-3 p-3">
+		<section aria-label={t(labels.title)} className="overview-card min-w-0 space-y-3 p-3">
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<h2 className="section-caption">{labels.title}</h2>
+				<h2 className="section-caption">{t(labels.title)}</h2>
 				<Button disabled={disabled} onClick={onGenerate}>
-					{pending ? "Формирование…" : labels.action}
+					{t(pending ? "release.generating" : labels.action)}
 				</Button>
 			</div>
 			{text === null ? (
-				<p className="text-sm text-ink-3">{labels.empty}</p>
+				<p className="text-sm text-ink-3">{t(labels.empty)}</p>
 			) : (
-				<CopyText text={text} action={labels.copy} />
+				<CopyText text={text} action={t(labels.copy)} />
 			)}
 			{failure && (
 				<div className="space-y-2">
@@ -239,28 +246,34 @@ function GeneratedText({
 						<p>{failure.message}</p>
 						{!!failure.taskIds?.length && (
 							<p>
-								{labels.missing}: {failure.taskIds.join(", ")}
+								{t(labels.missing)}: {failure.taskIds.join(", ")}
 							</p>
 						)}
-						{!!failure.unavailableTaskIds?.length && <p>Недоступные задачи: {failure.unavailableTaskIds.join(", ")}</p>}
+						{!!failure.unavailableTaskIds?.length && <p>{t("release.unavailableTasks", { ids: failure.unavailableTaskIds.join(", ") })}</p>}
 					</div>
-					{kind === "checks" && failure.prompt && <CopyText text={failure.prompt} action="Скопировать промпт" />}
+					{kind === "checks" && failure.prompt && <CopyText text={failure.prompt} action={t("release.copyPrompt")} />}
 				</div>
 			)}
 		</section>
 	);
 }
 
-type DetailReadStatus = { state: "loading" } | { state: "error"; message: string };
+type DetailReadStatus = { state: "loading" } | { state: "error"; error: unknown };
+
+function isCompletedReleaseConflict(error: unknown): boolean {
+	// This endpoint has no machine-readable cause; other 409 responses may come from the route guard.
+	return error instanceof ApiError && error.status === 409 && error.message === "Релиз уже завершён.";
+}
 
 function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
+	const { t } = useI18n();
 	const { apiClient } = useBrowserAccess();
 	const [release, setRelease] = useState(initial);
 	const [refresh, setRefresh] = useState<DetailReadStatus | null>(null);
 	const [editing, setEditing] = useState<"tasks" | "complete" | null>(null);
 	const [taskIds, setTaskIds] = useState<string[]>([]);
 	const [pending, setPending] = useState<"tasks" | "complete" | ReleaseGenerationKind | null>(null);
-	const [editError, setEditError] = useState<string | null>(null);
+	const [editError, setEditError] = useState<{ error: unknown } | null>(null);
 	const [failures, setFailures] = useState<Partial<Record<ReleaseGenerationKind, GenerationFailure>>>({});
 	const { id, tasks } = release;
 
@@ -272,7 +285,7 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 			setRelease(updated);
 			setRefresh(null);
 		} catch (error) {
-			setRefresh({ state: "error", message: releaseErrorMessage(error) });
+			setRefresh({ state: "error", error });
 		}
 	}
 
@@ -287,7 +300,7 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 			setEditing(null);
 			await refreshDetail();
 		} catch (error) {
-			setEditError(releaseErrorMessage(error));
+			setEditError({ error });
 		} finally {
 			setPending(null);
 		}
@@ -304,7 +317,7 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 			setEditing(null);
 			await refreshDetail();
 		} catch (error) {
-			setEditError(releaseErrorMessage(error));
+			setEditError({ error });
 		} finally {
 			setPending(null);
 		}
@@ -332,33 +345,33 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 	return (
 		<>
 			<PageHeader title={release.project}>
-				<Breadcrumb page={{ label: releasesPage.label, to: releasesPage.path }} recordId={id} />
+				<Breadcrumb page={{ label: t(releasesPage.labelKey), to: releasesPage.path }} recordId={id} />
 			</PageHeader>
 			<div className="panel-gutter max-w-4xl space-y-5 py-5">
 				<ReleaseOverview release={release} />
 				<section className="overview-card space-y-3 p-3">
 					<div className="flex flex-wrap items-center justify-between gap-2">
-						<h2 className="section-caption">Состав релиза</h2>
+						<h2 className="section-caption">{t("release.members")}</h2>
 						{release.status === "open" && editing === null && (
 							<div className="flex flex-wrap gap-2">
 								<Button disabled={pending !== null} onClick={() => setEditing("tasks")}>
-									Добавить задачи
+									{t("release.addTasks")}
 								</Button>
 								<Button variant="primary" disabled={pending !== null} onClick={() => setEditing("complete")}>
-									Завершить релиз
+									{t("release.complete")}
 								</Button>
 							</div>
 						)}
 					</div>
 					{tasks.length === 0 ? (
-						<p className="text-sm text-ink-3">Состав релиза пуст.</p>
+						<p className="text-sm text-ink-3">{t("release.noMembers")}</p>
 					) : (
 						<ul className="divide-y divide-line-soft">
 							{tasks.map(({ id: taskId, title, status }) => (
 								<li key={taskId} className="grid gap-x-3 gap-y-1 py-2 text-sm sm:grid-cols-[auto_minmax(0,1fr)_auto]">
 									<span className="font-mono text-xs text-ink-2">{taskId}</span>
 									{title === null ? (
-										<span className="text-ink-3">Карточка недоступна</span>
+										<span className="text-ink-3">{t("release.taskUnavailable")}</span>
 									) : (
 										<span className="wrap-anywhere">{title}</span>
 									)}
@@ -371,7 +384,7 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 						<form onSubmit={editing === "tasks" ? addTasks : complete} className="border-t border-line-soft pt-3">
 							<fieldset disabled={pending !== null} className="min-w-0 space-y-2">
 								<legend className="pb-2 text-sm font-medium">
-									{editing === "tasks" ? "Добавить задачи" : "Завершить релиз"}
+									{t(editing === "tasks" ? "release.addTasks" : "release.complete")}
 								</legend>
 								{editing === "tasks" ? (
 									<ReleaseTaskPicker
@@ -380,7 +393,7 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 										excluded={new Set(release.members.map((member) => canonicalTaskId(member.id)))}
 									/>
 								) : (
-									<ReleaseField label="Фактическая дата">
+									<ReleaseField label={t("release.actualDate")}>
 										<input
 											name="date"
 											type="date"
@@ -393,16 +406,17 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 								)}
 								{editError && (
 									<p role="alert" className="text-sm text-blocked wrap-anywhere">
-										{editError}
+										{isCompletedReleaseConflict(editError.error)
+											? t("release.alreadyCompleted") : releaseErrorMessage(editError.error)}
 									</p>
 								)}
 								<div className="flex flex-wrap gap-2">
 									<Button type="submit" variant="primary" disabled={editing === "tasks" && taskIds.length === 0}>
-										{pending === editing
-											? "Сохранение…"
+										{t(pending === editing
+											? "common.savingEllipsis"
 											: editing === "tasks"
-												? "Добавить выбранные"
-												: "Подтвердить завершение"}
+												? "release.addSelected"
+												: "release.confirmComplete")}
 									</Button>
 									<Button
 										variant="quiet"
@@ -412,7 +426,7 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 											setTaskIds([]);
 										}}
 									>
-										Отмена
+										{t("common.cancel")}
 									</Button>
 								</div>
 							</fieldset>
@@ -436,18 +450,21 @@ function ReleaseDetailContent({ initial }: { initial: ReleaseDetail }) {
 }
 
 function ReleaseDetailReadStatus({ id, result, retry }: { id: string; result: DetailReadStatus; retry: () => void }) {
+	const { t } = useI18n();
 	return (
 		<>
-			<PageHeader title="Релиз">
-				<Breadcrumb page={{ label: releasesPage.label, to: releasesPage.path }} recordId={id} />
+			<PageHeader title={t("release.title")}>
+				<Breadcrumb page={{ label: t(releasesPage.labelKey), to: releasesPage.path }} recordId={id} />
 			</PageHeader>
 			<div className="panel-gutter py-5">
 				{result.state === "loading" ? (
 					<p role="status" className="text-ink-3">
-						Загрузка релиза…
+						{t("release.loadingDetail")}
 					</p>
 				) : (
-					<ReleaseReadError title="Не удалось открыть релиз" message={result.message} retry={retry} />
+					<ReleaseReadError title={t("release.openFailed")}
+						message={result.error instanceof ApiError && result.error.status === 404 ? t("release.notFound") : releaseErrorMessage(result.error)}
+						retry={retry} />
 				)}
 			</div>
 		</>

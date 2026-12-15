@@ -5,6 +5,7 @@ export interface MenuAction {
 	label: string;
 	onSelect: () => void;
 	icon?: ReactNode;
+	checked?: boolean;
 }
 
 interface ActionsMenuProps {
@@ -70,7 +71,8 @@ export default function ActionsMenu({ label, actions, menuClassName, disabled = 
 						<button
 							key={action.label}
 							type="button"
-							role="menuitem"
+							role={action.checked === undefined ? "menuitem" : "menuitemradio"}
+							aria-checked={action.checked}
 							onClick={() => {
 								setIsOpen(false);
 								buttonRef.current?.focus();
@@ -80,6 +82,11 @@ export default function ActionsMenu({ label, actions, menuClassName, disabled = 
 						>
 							{action.icon}
 							{action.label}
+							{action.checked && (
+								<svg aria-hidden="true" className="ml-auto size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+									<path d="m3 8 3 3 7-7" strokeWidth="1.5" />
+								</svg>
+							)}
 						</button>
 					))}
 				</div>

@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { EditorView } from "@codemirror/view";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import type { Task } from "../types/index.ts";
 import TaskDetails from "../web/components/TaskDetails.tsx";
+import { I18nProvider, useI18n } from "../web/contexts/I18nContext.tsx";
 import { ThemeProvider } from "../web/contexts/ThemeContext.tsx";
-import { ApiError, apiClient } from "../web/lib/api.ts";
+import { ApiError, apiClient, NetworkError } from "../web/lib/api.ts";
 
 let root: Root | null = null;
 let dom: JSDOM | null = null;
@@ -56,16 +58,22 @@ function setupDom(): HTMLElement {
 }
 
 // Renders the task page for `task`, or nothing for null: the page closed.
+function SetRussian() {
+	const { setPreference } = useI18n();
+	return <button type="button" onClick={() => setPreference("ru")}>Switch to RU</button>;
+}
+
 async function renderPage(
 	task: Task | null,
 	props: {
 		isDraftMode?: boolean;
 		onClose?: () => void;
 		onSaved?: () => Promise<void> | void;
+		languageTest?: boolean;
 	} = {},
 ): Promise<void> {
 	await act(async () => {
-		root?.render(
+		const page = (
 			<MemoryRouter initialEntries={[task ? `/tasks/${task.id}` : "/tasks"]}>
 				<ThemeProvider>
 					{task && (
@@ -78,8 +86,9 @@ async function renderPage(
 						/>
 					)}
 				</ThemeProvider>
-			</MemoryRouter>,
+			</MemoryRouter>
 		);
+		root?.render(props.languageTest ? <I18nProvider initialPreference="en"><SetRussian />{page}</I18nProvider> : page);
 		await Promise.resolve();
 	});
 }
@@ -124,6 +133,41 @@ afterEach(() => {
 });
 
 describe("Web task demotion from the task page", () => {
+	it("translates the four Markdown field names without remounting editors or losing unsaved edits", async () => {
+		const container = setupDom();
+		const fields = [
+			{ en: "Description", ru: "Описание", markdown: "Sample `Markdown` description." },
+			{ en: "Implementation plan", ru: "План реализации", markdown: "1. Review the sample." },
+			{ en: "Implementation notes", ru: "Заметки о реализации", markdown: "- Sample **note**." },
+			{ en: "Final summary", ru: "Итоговая сводка", markdown: "Sample *result*." },
+		];
+		await renderPage(localTask, { languageTest: true });
+		const edit = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Edit");
+		if (!edit) throw new Error("Missing edit action");
+		await click(edit);
+		const editorByName = (name: string) => container.querySelector<HTMLElement>(`.cm-content[aria-label="${name}"]`);
+		const editors = fields.map((field) => {
+			const element = editorByName(field.en);
+			const view = element && EditorView.findFromDOM(element);
+			if (!element || !view) throw new Error(`Missing editor: ${field.en}`);
+			return { ...field, element, view };
+		});
+		await act(async () => {
+			for (const { view, markdown } of editors) {
+				view.dispatch({ changes: { from: 0, insert: markdown }, selection: { anchor: markdown.length } });
+			}
+		});
+		const language = [...container.querySelectorAll("button")].find((item) => item.textContent === "Switch to RU");
+		if (!language) throw new Error("Missing language switch");
+		await click(language);
+		for (const { ru, markdown, element, view } of editors) {
+			expect(editorByName(ru)).toBe(element);
+			expect(EditorView.findFromDOM(element)).toBe(view);
+			expect(view.state.doc.toString()).toBe(markdown);
+			expect(view.state.selection.main.anchor).toBe(markdown.length);
+		}
+	});
+
 	it("shows the action for a local active task", async () => {
 		const container = setupDom();
 		await renderPage(localTask);
@@ -135,6 +179,7 @@ describe("Web task demotion from the task page", () => {
 		const container = setupDom();
 		const inapplicable: Array<{ task: Task; isDraftMode?: boolean }> = [
 			{ task: { ...localTask, id: "DRAFT-1", status: "Draft" }, isDraftMode: true },
+			{ task: { ...localTask, id: "DRAFT-419", status: "Draft", filePath: "backlog/drafts/draft-419 - Sample.md" } },
 			{ task: { ...localTask, source: "archived" } },
 			{ task: { ...localTask, source: "local-branch", branch: "tasks/elsewhere" } },
 		];
@@ -150,6 +195,7 @@ describe("Web task demotion from the task page", () => {
 		await renderPage({ ...localTask, id: "DRAFT-419" });
 
 		expect(await findDemoteAction(container)).toBeTruthy();
+		expect(container.querySelector("#history")).not.toBeNull();
 	});
 
 	it("requires confirmation before calling the API", async () => {
@@ -245,6 +291,38 @@ describe("Web task demotion from the task page", () => {
 			expect(alertMessage).not.toContain("Git commit");
 		} finally {
 			apiClient.demoteTask = originalDemoteTask;
+		}
+	});
+
+	it.each([
+		[new NetworkError(), "Ответ о переносе не получен", "Могут остаться и задача, и черновик"],
+		[new ApiError("Sample original diagnostic", 500, "Internal Server Error", { demotionState: "partial" }), "Могут остаться и задача, и черновик", "Ответ о переносе не получен"],
+	] as const)("uses the current language when demotion fails with %s", async (failure, expected, other) => {
+		const container = setupDom();
+		const original = apiClient.demoteTask;
+		let reject: (error: unknown) => void = () => {};
+		let requests = 0;
+		const events: string[] = [];
+		apiClient.demoteTask = () => {
+			requests++;
+			return new Promise((_resolve, rejectRequest) => { reject = rejectRequest; });
+		};
+		window.confirm = () => true;
+		window.alert = (message) => { events.push(String(message)); };
+		try {
+			await renderPage(localTask, { languageTest: true, onSaved: () => { events.push("refreshed"); }, onClose: () => { events.push("closed"); } });
+			const demote = await findDemoteAction(container);
+			if (!demote) throw new Error("Missing demotion action");
+			await click(demote);
+			const language = [...container.querySelectorAll("button")].find((item) => item.textContent === "Switch to RU");
+			if (!language) throw new Error("Missing language switch");
+			await click(language);
+			await act(async () => reject(failure));
+			expect(events).toEqual(["refreshed", expect.stringContaining(expected), "closed"]);
+			expect(events[1]).not.toContain(other);
+			expect(requests).toBe(1);
+		} finally {
+			apiClient.demoteTask = original;
 		}
 	});
 

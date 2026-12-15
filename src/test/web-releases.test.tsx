@@ -2,10 +2,11 @@ import { afterEach, beforeEach, expect, it, mock } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import type { Release, ReleaseDetail } from "../types/release";
 import { AppContent } from "../web/App";
 import { BrowserAccessProvider } from "../web/contexts/BrowserAccessContext";
+import { I18nProvider } from "../web/contexts/I18nContext";
 import { ThemeProvider } from "../web/contexts/ThemeContext";
 import { WorkspaceProvider } from "../web/contexts/WorkspaceContext";
 import { setNativeInputValue } from "./react-dom-input";
@@ -42,6 +43,7 @@ const clipboard = mock(async (_text: string) => {});
 
 beforeEach(() => {
 	dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "http://localhost/", pretendToBeVisual: true });
+	dom.window.localStorage.setItem("backlog-locale", "ru");
 	Object.defineProperty(dom.window.navigator, "clipboard", { value: { writeText: clipboard } });
 	clipboard.mockClear();
 	respond = () => undefined;
@@ -106,17 +108,25 @@ afterEach(() => {
 	}
 });
 
-function render(path: string, mode: "project" | "export" | "workspace" = "project") {
+function RouteProbe() {
+	const { pathname, search } = useLocation();
+	return <output data-route={`${pathname}${search}`} hidden />;
+}
+
+function render(path: string, mode: "project" | "export" | "workspace" = "project", reload = 0) {
 	const content = (
 		<BrowserAccessProvider snapshot={mode === "export" ? { config, tasks: [], version: "test" } : undefined}>
-			<ThemeProvider>
-				<AppContent onDependencyCleanup={() => {}} />
-			</ThemeProvider>
+			<I18nProvider>
+				<ThemeProvider>
+					<AppContent onDependencyCleanup={() => {}} />
+					<RouteProbe />
+				</ThemeProvider>
+			</I18nProvider>
 		</BrowserAccessProvider>
 	);
 	return act(async () =>
 		root.render(
-			<MemoryRouter key={`${path}:${mode}`} initialEntries={[path]}>
+			<MemoryRouter key={`${path}:${mode}:${reload}`} initialEntries={[path]}>
 				{mode === "workspace" ? <WorkspaceProvider projects={[]}>{content}</WorkspaceProvider> : content}
 			</MemoryRouter>,
 		),
@@ -141,6 +151,99 @@ function checkTask(id: string) {
 	const label = [...document.querySelectorAll("label")].find((item) => item.textContent?.startsWith(id));
 	return act(async () => label?.querySelector("input")?.click());
 }
+
+async function switchReleaseLanguage(label: string, language: string) {
+	const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+	if (!trigger) throw new Error(`Missing language switch: ${label}`);
+	await act(async () => trigger.click());
+	const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((item) => item.textContent?.includes(language));
+	if (!option) throw new Error(`Missing language option: ${language}`);
+	await act(async () => option.click());
+}
+
+it("keeps form data, the search and URL when switching to Russian; reload preserves the language and EN is reversible", async () => {
+	localStorage.setItem("backlog-locale", "en");
+	localStorage.setItem("sideNavCollapsed", "true");
+	const path = "/releases/new?example=1";
+	await render(path);
+	const releaseNav = () => document.querySelector('a[href="/releases"][data-tooltip-id="sidebar-tooltip"]');
+	expect(document.documentElement.lang).toBe("en");
+	expect(releaseNav()?.getAttribute("aria-label")).toBe("Releases");
+	expect(releaseNav()?.getAttribute("data-tooltip-content")).toBe("Releases");
+	const project = document.querySelector<HTMLInputElement>('input[name="project"]')!;
+	const filter = document.querySelector<HTMLInputElement>('form input[type="search"]')!;
+	await act(async () => {
+		setNativeInputValue(project, "Sample actual input");
+		setNativeInputValue(filter, primary.id);
+	});
+	await click("Add component");
+	expect(document.querySelector('[aria-label="Frontend: remove row 1"]')).not.toBeNull();
+	await switchReleaseLanguage("Interface language", "Русский");
+	expect(document.documentElement.lang).toBe("ru");
+	expect(releaseNav()?.getAttribute("aria-label")).toBe("Релизы");
+	expect(releaseNav()?.getAttribute("data-tooltip-content")).toBe("Релизы");
+	expect(document.querySelector('[aria-label="Фронт: удалить строку 1"]')).not.toBeNull();
+	expect(document.querySelector('input[name="project"]')).toBe(project);
+	expect(project.value).toBe("Sample actual input");
+	expect(filter.value).toBe(primary.id);
+	expect(text(primary.title)).toBe(true);
+	expect(text(archived.title)).toBe(false);
+	expect(document.querySelector("output")?.getAttribute("data-route")).toBe(path);
+	expect(localStorage.getItem("backlog-locale")).toBe("ru");
+	await render(path, "project", 1);
+	expect(document.documentElement.lang).toBe("ru");
+	expect(text("Создать релиз")).toBe(true);
+	await switchReleaseLanguage("Язык интерфейса", "English");
+	expect(document.documentElement.lang).toBe("en");
+	expect(releaseNav()?.getAttribute("aria-label")).toBe("Releases");
+	expect(localStorage.getItem("backlog-locale")).toBe("en");
+	expect(text("Create release")).toBe(true);
+	expect(document.querySelector("output")?.getAttribute("data-route")).toBe(path);
+	expect(releaseRequests.some(({ method }) => method === "POST" || method === "PUT")).toBe(false);
+});
+
+it.each([404, 500])("switches language after a release read failure (%s) without rereading", async (status) => {
+	respond = (path) => path === "/api/releases/REL-1" ? Response.json({ error: "Sample original diagnostic" }, { status }) : undefined;
+	await render("/releases/REL-1");
+	const alert = () => document.querySelector('[role="alert"]')?.textContent;
+	expect(alert()).toContain(status === 404 ? "Релиз не найден." : "Sample original diagnostic");
+	const before = [...releaseRequests];
+	await switchReleaseLanguage("Язык интерфейса", "English");
+	expect(alert()).toContain(status === 404 ? "Release not found." : "Sample original diagnostic");
+	expect(alert()?.includes("Sample original diagnostic")).toBe(status === 500);
+	expect(releaseRequests).toEqual(before);
+});
+
+it.each(["Релиз уже завершён.", "Sample route conflict"])("keeps the distinction between known and unknown 409 errors (%s)", async (diagnostic) => {
+	respond = (path) => {
+		if (path === "/api/releases/REL-1") return Response.json({ ...base, tasks: [] });
+		if (path === "/api/releases/REL-1/complete") return Response.json({ error: diagnostic }, { status: 409 });
+	};
+	await render("/releases/REL-1");
+	await click("Завершить релиз");
+	const date = document.querySelector<HTMLInputElement>('input[name="date"]')!;
+	await act(async () => setNativeInputValue(date, "2026-01-21"));
+	await click("Подтвердить завершение");
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain(diagnostic);
+	await switchReleaseLanguage("Язык интерфейса", "English");
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain(diagnostic === "Релиз уже завершён." ? "The release has already been completed." : diagnostic);
+	expect(date.value).toBe("2026-01-21");
+	expect(releaseRequests.filter(({ method }) => method === "POST")).toHaveLength(1);
+});
+
+it("retranslates an existing deployment URL error without sending the form", async () => {
+	await render("/releases/new");
+	const inputs = { project: "Sample project", deploymentUrl: "ftp://sample.test/example", plannedDate: "2026-01-21", description: "Sample description" };
+	await act(async () => {
+		for (const [name, value] of Object.entries(inputs)) setNativeInputValue(document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!, value);
+	});
+	await act(async () => document.querySelector("form")?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("Введите абсолютный URL выкатки");
+	await switchReleaseLanguage("Язык интерфейса", "English");
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("Enter an absolute HTTP or HTTPS deployment URL.");
+	for (const [name, value] of Object.entries(inputs)) expect(document.querySelector<HTMLInputElement>(`[name="${name}"]`)?.value).toBe(value);
+	expect(releaseRequests.filter(({ method }) => method === "POST")).toHaveLength(0);
+});
 
 it("keeps loading, failed and empty release lists distinct, and sorts by displayed date then ID", async () => {
 	let answer: (response: Response) => void = () => {};
@@ -414,10 +517,23 @@ it("aggregates completed releases by actual day, including repeated top-level ID
 	respond = (path) => (path === "/api/releases" ? Response.json(releases) : undefined);
 	await render("/");
 	const chart = document.querySelector('[aria-label="Задачи в релизах"]');
+	const dataRows = (scope: Element) => [...scope.querySelectorAll("tbody td")].map((cell) => cell.textContent);
+	const dataHeaders = (scope: Element) => [...scope.querySelectorAll("thead th")].map((cell) => cell.textContent);
+	const dataBeforeLanguageSwitch = dataRows(chart!);
+	expect(dataHeaders(chart!)).toEqual(["Фактическая дата", "Число включений"]);
+	expect(dataBeforeLanguageSwitch).toEqual(["2026-01-20", "0", "2026-01-25", "2"]);
 	expect([...chart!.querySelectorAll('[role="img"]')].map((node) => node.getAttribute("aria-label"))).toEqual([
-		"2026-01-20: 0",
-		"2026-01-25: 2",
+		"2026-01-20: включений задач: 0",
+		"2026-01-25: включений задач: 2",
 	]);
+	await switchReleaseLanguage("Язык интерфейса", "English");
+	const englishChart = document.querySelector('[aria-label="Tasks in releases"]');
+	expect(dataHeaders(englishChart!)).toEqual(["Actual date", "Task inclusions"]);
+	expect(dataRows(englishChart!)).toEqual(dataBeforeLanguageSwitch);
+	expect([...englishChart!.querySelectorAll('[role="img"]')].map((node) => node.getAttribute("title"))).toEqual([
+		"2026-01-20: 0 task inclusions", "2026-01-25: 2 task inclusions",
+	]);
+	await switchReleaseLanguage("Interface language", "Русский");
 	respond = (path) => (path === "/api/releases" ? Response.json([releases[2]]) : undefined);
 	await render("/?reload=1");
 	expect(text("Завершённых релизов пока нет.")).toBe(true);

@@ -7,6 +7,7 @@ import type { BacklogConfig, Task } from "../types";
 import { AppContent } from "../web/App";
 import UuidTaskControls from "../web/components/UuidTaskControls";
 import { BrowserAccessProvider } from "../web/contexts/BrowserAccessContext";
+import { I18nProvider } from "../web/contexts/I18nContext";
 import { ThemeProvider } from "../web/contexts/ThemeContext";
 import type { UuidTaskPublicationResult, UuidTaskQueueStatus } from "../web/lib/api";
 import { setNativeInputValue } from "./react-dom-input";
@@ -93,7 +94,7 @@ describe("UUID board flow", () => {
 		return act(async () => {
 			root.render(
 				<BrowserAccessProvider projectId={projectId}>
-					<UuidTaskControls onNewUuidTask={onNew} queueRevision={queueRevision} onLocalApplied={onLocalApplied} />
+					<I18nProvider initialPreference="ru"><UuidTaskControls onNewUuidTask={onNew} queueRevision={queueRevision} onLocalApplied={onLocalApplied} /></I18nProvider>
 				</BrowserAccessProvider>,
 			);
 		});
@@ -123,7 +124,7 @@ describe("UUID board flow", () => {
 				>
 					<MemoryRouter initialEntries={["/board"]}>
 						<ThemeProvider>
-							<AppContent onDependencyCleanup={() => {}} />
+							<I18nProvider initialPreference="ru"><AppContent onDependencyCleanup={() => {}} /></I18nProvider>
 						</ThemeProvider>
 					</MemoryRouter>
 				</BrowserAccessProvider>,
@@ -145,7 +146,7 @@ describe("UUID board flow", () => {
 	}
 
 	async function fillTitle(title: string): Promise<void> {
-		const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Title"]');
+		const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Название"]');
 		if (!input) throw new Error("Missing Title field");
 		await act(async () => setNativeInputValue(input, title));
 	}
@@ -155,12 +156,12 @@ describe("UUID board flow", () => {
 		const create = button(createLabel);
 		const toolbar = create.parentElement;
 		expect(toolbar?.querySelector("input[type=search]")).not.toBeNull();
-		expect(namedButton("Filter", toolbar ?? undefined)).toBeDefined();
+		expect(namedButton("Фильтры", toolbar ?? undefined)).toBeDefined();
 		expect(button(publishLabel).parentElement).toBe(toolbar);
 		expect(button(refreshLabel).parentElement).toBe(toolbar);
-		expect(namedButton("New task")).toBeUndefined();
-		expect(namedButton("Create first task")).toBeUndefined();
-		expect(namedButton("Add task")).toBeUndefined();
+		expect(namedButton("Новая задача")).toBe(create);
+		expect(namedButton("Создать первую задачу")).toBeUndefined();
+		expect(namedButton("Добавить задачу")).toBeUndefined();
 
 		const normalResponse = respond;
 		const temporaryId = "TASK-11111111-2222-4333-8444-555555555555";
@@ -172,22 +173,38 @@ describe("UUID board flow", () => {
 		await click(createLabel);
 		expect(document.querySelector('[role="dialog"]')?.textContent).toContain(createLabel);
 		await fillTitle("Queued from the board");
-		await click("Create");
+		await click("Создать");
 		const writes = requests.filter(({ init }) => init?.method === "POST");
 		expect(writes.map(({ path }) => path)).toEqual([uuidEndpoint]);
 		expect(JSON.parse(String(writes[0]?.init?.body))).toMatchObject({ title: "Queued from the board", status: "To Do" });
 		expect(document.body.textContent).toContain(`Временный ID: ${temporaryId}`);
 		expect(button(`${publishLabel} (1)`).disabled).toBe(false);
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		const language = document.querySelector<HTMLButtonElement>('button[aria-label="Язык интерфейса"]');
+		if (!language) throw new Error("Missing language switch");
+		await act(async () => language.click());
+		const chooseLanguage = async (label: string) => {
+			const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes(label));
+			if (!option) throw new Error(`Missing language: ${label}`);
+			await act(async () => option.click());
+		};
+		await chooseLanguage("English");
+		expect(document.body.textContent).toContain(`Temporary ID: ${temporaryId}`);
+		const languageEn = document.querySelector<HTMLButtonElement>('button[aria-label="Interface language"]');
+		if (!languageEn) throw new Error("Missing English language switch");
+		await act(async () => languageEn.click());
+		await chooseLanguage("Русский");
+		expect(document.body.textContent).toContain(`Временный ID: ${temporaryId}`);
+		expect(requests.filter(({ init }) => init?.method === "POST").map(({ path }) => path)).toEqual([uuidEndpoint]);
 
-		const list = document.querySelector<HTMLAnchorElement>("nav[aria-label='Layout'] a[href='/tasks']");
+		const list = document.querySelector<HTMLAnchorElement>("nav[aria-label='Вид задач'] a[href='/tasks']");
 		if (!list) throw new Error("Missing List layout link");
 		await act(async () => list.click());
 		expect(namedButton(createLabel)).toBeUndefined();
 		expect(namedButton(publishLabel)).toBeUndefined();
 		expect(namedButton(refreshLabel)).toBeUndefined();
-		await click("New task");
-		expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Create new task");
+		await click("Новая задача");
+		expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Новая задача");
 	});
 
 	it("does not repeat UUID creation after a lost response and keeps the populated form open", async () => {
@@ -200,10 +217,10 @@ describe("UUID board flow", () => {
 		};
 		await click(createLabel);
 		await fillTitle("May already be queued");
-		await click("Create");
+		await click("Создать");
 		const dialog = document.querySelector('[role="dialog"]');
 		expect(dialog?.querySelector('[role="alert"]')?.textContent).toContain("backlog/task-uuid/");
-		expect(dialog?.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("May already be queued");
+		expect(dialog?.querySelector<HTMLInputElement>('input[aria-label="Название"]')?.value).toBe("May already be queued");
 		expect(requests.filter(({ path }) => path === uuidEndpoint)).toHaveLength(1);
 		expect(button(`${publishLabel} (1)`).disabled).toBe(false);
 	});
@@ -227,15 +244,15 @@ describe("UUID board flow", () => {
 		const taskLink = document.querySelector<HTMLAnchorElement>(`a[href^='/board/${task.id}/']`);
 		if (!taskLink) throw new Error("Missing board task link");
 		await act(async () => taskLink.click());
-		await click("Edit");
-		const title = document.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+		await click("Редактировать");
+		const title = document.querySelector<HTMLInputElement>('input[aria-label="Название"]');
 		if (!title) throw new Error("Missing Title field");
 		await act(async () => setNativeInputValue(title, "Edited card"));
 
 		const countRequests = (suffix: string) =>
 			requests.filter(({ path }) => new URL(path, window.location.origin).pathname === `${scope}/api/${suffix}`).length;
 		const initialReads = countRequests("search");
-		await click("Save");
+		await click("Сохранить");
 		expect(countRequests("uuid-tasks/status")).toBe(1);
 		await act(async () => {
 			Object.assign(task, { title: "Edited card", revision: "edited" });
@@ -276,14 +293,14 @@ describe("UUID board flow", () => {
 		expect(namedButton(createLabel)).toBeUndefined();
 		expect(namedButton(publishLabel)).toBeUndefined();
 		expect(namedButton(refreshLabel)).toBeUndefined();
-		expect(namedButton("New task")).toBeUndefined();
+		expect(namedButton("Новая задача")).toBeUndefined();
 		expect(requests.some(({ path }) => path.includes("uuid-tasks"))).toBe(false);
 	});
 
 	it("preserves normal board controls without the opt-in", async () => {
 		await renderApp({ uuidTaskPublication: false });
-		expect(namedButton("New task")).toBeDefined();
-		expect(namedButton("Add task")).toBeDefined();
+		expect(namedButton("Новая задача")).toBeDefined();
+		expect(namedButton("Добавить задачу")).toBeDefined();
 		expect(namedButton(createLabel)).toBeUndefined();
 		expect(namedButton(publishLabel)).toBeUndefined();
 		expect(namedButton(refreshLabel)).toBeUndefined();

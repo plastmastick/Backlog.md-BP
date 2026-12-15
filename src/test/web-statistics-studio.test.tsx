@@ -6,6 +6,8 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { computeProjectStatistics, computeWorkspaceStatistics } from "../core/statistics.ts";
 import type { Task } from "../types/index.ts";
 import Statistics from "../web/components/Statistics.tsx";
+import { ActivityHeatmap } from "../web/components/charts/ActivityHeatmap.tsx";
+import { I18nProvider, useI18n } from "../web/contexts/I18nContext.tsx";
 import { apiClient } from "../web/lib/api.ts";
 
 let activeRoot: Root | null = null;
@@ -98,6 +100,36 @@ const sampleTasks: Task[] = [
 ];
 
 describe("Web Statistics Studio 2.0", () => {
+	it("translates the heatmap labels and open data table without changing their dates or counts", async () => {
+		setupDom();
+		function SetRussian() {
+			const { setPreference } = useI18n();
+			return <button type="button" onClick={() => setPreference("ru")}>Switch to RU</button>;
+		}
+		await act(async () => activeRoot?.render(<I18nProvider initialPreference="en">
+			<SetRussian />
+			<ActivityHeatmap days={[{ date: "2026-12-07", created: 1, completed: 2, updated: 3, decisions: 4, total: 10 }]} />
+			<ActivityHeatmap days={[]} />
+		</I18nProvider>));
+		const named = (label: string) => [...document.querySelectorAll("button")].find((item) => item.textContent === label);
+		await act(async () => named("Show data")?.click());
+		const values = () => [...document.querySelectorAll("tbody td")].map((node) => node.textContent);
+		const headers = () => [...document.querySelectorAll("thead th")].map((node) => node.textContent);
+		const chart = document.querySelector('[aria-label="Activity heatmap (10 events)"]');
+		expect(chart?.querySelector("title")?.textContent).toContain("2026-12-07: 10 (2 completed");
+		expect(headers()).toEqual(["Date", "Created", "Completed", "Updated", "Decisions", "Total"]);
+		expect(document.body.textContent).toContain("No activity data.");
+		const before = values();
+		expect(before).toEqual(["2026-12-07", "1", "2", "3", "4", "10"]);
+		await act(async () => named("Switch to RU")?.click());
+		expect(chart?.getAttribute("aria-label")).toBe("Карта активности (событий: 10)");
+		expect(chart?.querySelector("title")?.textContent).toContain("2026-12-07: 10 (завершено: 2");
+		expect(headers()).toEqual(["Дата", "Создано", "Завершено", "Обновлено", "Решения", "Всего"]);
+		expect(values()).toEqual(before);
+		expect(document.body.textContent).toContain("Нет данных об активности.");
+		expect(named("Скрыть данные")).toBeDefined();
+	});
+
 	it("renders interactive SVG charts, switches across studio tabs, and updates overview metrics across time windows", async () => {
 		const fetchSpy = spyOn(apiClient, "fetchStatistics").mockImplementation(async (days) =>
 			computeProjectStatistics({

@@ -1,5 +1,6 @@
 import { DEFAULT_STATUSES } from "../constants/index.ts";
-import type { BacklogConfig, BoardStatusGroup } from "../types/index.ts";
+import type { BacklogConfig, BoardProject, BoardStatusGroup } from "../types/index.ts";
+import { readTaskTypeColors } from "../utils/board-metadata.ts";
 import { getDecisionStatusValues } from "../utils/decision-status.ts";
 import { getPriorityOptions } from "../utils/priority-config.ts";
 import { resolveConfiguredStatuses } from "../utils/status-filter.ts";
@@ -14,6 +15,8 @@ export const CONFIG_GET_KEYS = [
 	"defaultStatus",
 	"statuses",
 	"board_status_groups",
+	"board_projects",
+	"task_type_colors",
 	"decisionStatuses",
 	"labels",
 	"priorities",
@@ -40,6 +43,8 @@ export const CONFIG_SET_KEYS = [
 	"defaultAssignee",
 	"defaultStatus",
 	"board_status_groups",
+	"board_projects",
+	"task_type_colors",
 	"dateFormat",
 	"maxColumnWidth",
 	"autoOpenBrowser",
@@ -56,6 +61,8 @@ export const CONFIG_SET_KEYS = [
 
 export const BROWSER_MUTABLE_CONFIG_KEYS = [
 	"projectName",
+	"boardProjects",
+	"taskTypeColors",
 	"dateFormat",
 	"autoCommit",
 	"remoteOperations",
@@ -96,6 +103,8 @@ export const CONFIG_SCHEMA: Record<string, ConfigKeyDescriptor> = {
 	defaultEditor: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	defaultAssignee: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	board_status_groups: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
+	board_projects: { tier: "browser-safe", cliReadable: true, cliMutable: true, browserMutable: true },
+	task_type_colors: { tier: "browser-safe", cliReadable: true, cliMutable: true, browserMutable: true },
 	filesystemOnly: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	bypassGitHooks: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
 	checkActiveBranches: { tier: "cli-only", cliReadable: true, cliMutable: true, browserMutable: false },
@@ -128,6 +137,61 @@ function configMapping(value: unknown): Map<unknown, unknown> | undefined {
 	if (value instanceof Map) return value;
 	if (value && typeof value === "object" && !Array.isArray(value)) return new Map(Object.entries(value));
 	return undefined;
+}
+
+export class BoardProjectFieldError extends Error {
+	constructor(
+		readonly index: number,
+		readonly field: keyof BoardProject,
+		readonly kind: "invalid" | "duplicate",
+		problem: string,
+	) {
+		super(`board_projects[${index}].${field} ${problem}`);
+	}
+}
+
+export function parseBoardProjects(value: unknown): BoardProject[] {
+	if (!Array.isArray(value)) throw new Error("board_projects must be an array of projects");
+	const keys = new Set<string>();
+	const codes = new Set<string>();
+	return value.map((entry, index) => {
+		const path = `board_projects[${index}]`;
+		const project = configMapping(entry);
+		if (project?.size !== 3 || !project.has("key") || !project.has("name") || !project.has("code")) {
+			throw new Error(`${path} must contain only key, name, and code`);
+		}
+		const key = project.get("key");
+		const name = project.get("name");
+		const code = project.get("code");
+		if (typeof key !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(key)) {
+			throw new BoardProjectFieldError(index, "key", "invalid", "must use letters, digits, hyphens, or underscores");
+		}
+		if (!isValidProjectName(name))
+			throw new BoardProjectFieldError(index, "name", "invalid", "must be a non-empty single line");
+		if (typeof code !== "string" || !/^[a-zA-Z][a-zA-Z0-9]*$/.test(code)) {
+			throw new BoardProjectFieldError(
+				index,
+				"code",
+				"invalid",
+				"must start with a letter and use only letters and digits",
+			);
+		}
+		if (keys.has(key)) throw new BoardProjectFieldError(index, "key", "duplicate", `repeats ${JSON.stringify(key)}`);
+		const codeKey = code.toUpperCase();
+		if (codes.has(codeKey))
+			throw new BoardProjectFieldError(index, "code", "duplicate", `repeats ${JSON.stringify(code)} ignoring case`);
+		keys.add(key);
+		codes.add(codeKey);
+		return { key, name: name.trim(), code };
+	});
+}
+
+export function assertBoardProjectCatalogUpdate(current: readonly BoardProject[], next: readonly BoardProject[]): void {
+	for (const project of current) {
+		if (next.find(({ key }) => key === project.key)?.code !== project.code) {
+			throw new Error(`Cannot remove board project ${project.key} or change its code.`);
+		}
+	}
 }
 
 function readUniqueBoardTitle(value: unknown, seen: Set<string>, path: string): string {
@@ -232,6 +296,10 @@ export function formatConfigGetValue(
 			return { ok: true, output: config.statuses.join(", ") };
 		case "board_status_groups":
 			return { ok: true, output: JSON.stringify(config.boardStatusGroups ?? []) };
+		case "board_projects":
+			return { ok: true, output: JSON.stringify(config.boardProjects ?? []) };
+		case "task_type_colors":
+			return { ok: true, output: JSON.stringify(config.taskTypeColors ?? {}) };
 		case "decisionStatuses":
 			return { ok: true, output: getDecisionStatusValues(config).join(", ") };
 		case "labels":
@@ -296,6 +364,8 @@ export function formatConfigListLines(config: BacklogConfig, options: { mileston
 		`  defaultStatus: ${config.defaultStatus || "(not set)"}`,
 		`  statuses: [${config.statuses.join(", ")}]`,
 		`  board_status_groups: ${JSON.stringify(config.boardStatusGroups ?? [])}`,
+		`  board_projects: ${JSON.stringify(config.boardProjects ?? [])}`,
+		`  task_type_colors: ${JSON.stringify(config.taskTypeColors ?? {})}`,
 		`  decisionStatuses: [${getDecisionStatusValues(config).join(", ")}]`,
 		`  labels: [${config.labels.join(", ")}]`,
 		`  priorities: [${priorities}]`,
@@ -422,6 +492,28 @@ export function applyCliConfigSet(current: BacklogConfig, key: string, value: st
 				};
 			}
 		}
+		case "task_type_colors": {
+			try {
+				return { ok: true, next: { ...current, taskTypeColors: readTaskTypeColors(current, JSON.parse(value), true) } };
+			} catch {
+				return {
+					ok: false,
+					errorLines: ["task_type_colors requires a JSON object of known task types and #RRGGBB colors."],
+				};
+			}
+		}
+		case "board_projects": {
+			try {
+				const boardProjects = parseBoardProjects(JSON.parse(value));
+				assertBoardProjectCatalogUpdate(current.boardProjects ?? [], boardProjects);
+				return { ok: true, next: { ...current, boardProjects } };
+			} catch (error) {
+				return {
+					ok: false,
+					errorLines: [error instanceof SyntaxError ? "board_projects must be a JSON array" : (error as Error).message],
+				};
+			}
+		}
 		case "dateFormat":
 			return { ok: true, next: { ...current, dateFormat: value } };
 		case "maxColumnWidth": {
@@ -464,7 +556,10 @@ export function applyCliConfigSet(current: BacklogConfig, key: string, value: st
 	}
 }
 
-function isValidBrowserConfigField(field: BrowserMutableConfigKey, value: unknown): boolean {
+function isValidBrowserConfigField(
+	field: Exclude<BrowserMutableConfigKey, "boardProjects" | "taskTypeColors">,
+	value: unknown,
+): boolean {
 	switch (field) {
 		case "projectName":
 			return isValidProjectName(value);
@@ -500,6 +595,24 @@ export function applyBrowserConfigUpdates(
 	for (const field of BROWSER_MUTABLE_CONFIG_KEYS) {
 		if (!Object.hasOwn(record, field)) continue;
 		const value = record[field];
+		if (field === "taskTypeColors") {
+			try {
+				updated.taskTypeColors = readTaskTypeColors(current, value, true);
+			} catch (error) {
+				return { ok: false, error: (error as Error).message };
+			}
+			continue;
+		}
+		if (field === "boardProjects") {
+			try {
+				const catalog = parseBoardProjects(value);
+				assertBoardProjectCatalogUpdate(current.boardProjects ?? [], catalog);
+				updated.boardProjects = catalog;
+			} catch (error) {
+				return { ok: false, error: (error as Error).message };
+			}
+			continue;
+		}
 		if (!isValidBrowserConfigField(field, value)) {
 			return { ok: false, error: `Invalid ${field}` };
 		}

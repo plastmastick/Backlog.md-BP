@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AcceptanceCriterion, Decision, Document, Task } from "../types/index.ts";
 import { normalizeAssignee } from "../utils/assignee.ts";
 import { formatSourceQuestion } from "../utils/decision-source-question.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
+import { readTaskWorkOptions } from "../utils/task-work-options.ts";
 import { stringifyFrontmatter, updateDecisionFrontmatter } from "./frontmatter.ts";
 import { parseDecision } from "./parser.ts";
 import {
@@ -53,21 +55,36 @@ function commentItemsEqual(left: Task["comments"], right: Task["comments"]): boo
 	});
 }
 
-export function serializeTask(task: Task, originalContent = "", { clearStatusHistory = false } = {}): string {
+export function serializeTask(
+	task: Task,
+	originalContent = "",
+	{
+		clearStatusHistory = false,
+		previousTask,
+	}: {
+		clearStatusHistory?: boolean;
+		previousTask?: Task;
+	} = {},
+): string {
 	normalizeAssignee(task);
+	const workOptions = readTaskWorkOptions(task.workOptions);
 	const statusHistory = clearStatusHistory
 		? undefined
 		: task.statusHistory?.map(({ status, enteredAt, initial }) => ({ status, entered_at: enteredAt, initial }));
 	// Omitted optional fields are still owned: clearing one must not recover its original entry.
 	const frontmatter = {
 		id: task.id,
+		task_generation: task.taskGeneration,
 		title: task.title,
 		// Leave untyped legacy values in the original YAML unless explicitly replaced or cleared.
 		...(task.jiraKey !== undefined && { jira_key: task.jiraKey ?? undefined }),
+		...(task.projectKey !== undefined && { project_key: task.projectKey }),
 		...(task.jiraTitle !== undefined && { jira_title: task.jiraTitle ?? undefined }),
 		status: task.status,
 		// Without a replacement or explicit clear, preserve the original YAML, even if it is invalid.
 		...(clearStatusHistory || statusHistory ? { status_history: statusHistory } : {}),
+		...(task.activityHistory?.length ? { activity_history: task.activityHistory } : {}),
+		work_options: workOptions.length ? workOptions : undefined,
 		assignee: task.assignee,
 		...Object.fromEntries(
 			TASK_ROLE_FIELDS.map(({ field, key }) => [key, task[field]?.trim() ? task[field] : undefined]),
@@ -90,6 +107,27 @@ export function serializeTask(task: Task, originalContent = "", { clearStatusHis
 		ordinal: task.ordinal,
 		onStatusChange: task.onStatusChange || undefined,
 	};
+
+	if (previousTask) {
+		const bodyFields = [
+			"rawContent",
+			"description",
+			"acceptanceCriteriaItems",
+			"definitionOfDoneItems",
+			"implementationPlan",
+			"implementationNotes",
+			"comments",
+			"finalSummary",
+			"questions",
+		] as const;
+		if (bodyFields.every((field) => isDeepStrictEqual(task[field], previousTask[field]))) {
+			const header = /^\uFEFF?---(?!-)[^\n]*\n[\s\S]*?\r?\n---[^\r\n]*(?=\r?\n|$)/.exec(originalContent);
+			if (header) {
+				const updatedHeader = stringifyFrontmatter("", frontmatter, originalContent).trimEnd();
+				return updatedHeader + originalContent.slice(header[0].length);
+			}
+		}
+	}
 
 	let contentBody = task.rawContent ?? "";
 	const rawContent = task.rawContent ?? "";

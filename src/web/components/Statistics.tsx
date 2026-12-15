@@ -327,7 +327,7 @@ export default function Statistics({
 		...(supportsStageDurations ? [{ id: STAGE_DURATIONS_TAB.id, label: t("stats.tabStageDurations") }] : []),
 	];
 
-	const windowLabel = (opt: WindowOption): string => (opt === "all" ? t("stats.windowAll") : `${opt}d`);
+	const windowLabel = (opt: WindowOption): string => (opt === "all" ? t("stats.windowAll") : t("stats.daysShort", { days: opt }));
 
 	const renderActiveTab = (snap: StatisticsSnapshot): ReactNode => {
 		if (effectiveTab === "portfolio") return <PortfolioTabView snapshot={snap} />;
@@ -398,7 +398,7 @@ export default function Statistics({
 					role="alert"
 					className="flex flex-wrap items-center justify-between gap-3 border-b border-blocked/30 bg-blocked-bg/50 panel-gutter py-2.5 text-xs text-ink"
 				>
-					<span>{`${t("stats.failedToLoad")} (showing ${windowLabel(loadedWindowDays)})`}</span>
+					<span>{t("stats.showingWindow", { message: t("stats.failedToLoad"), window: windowLabel(loadedWindowDays) })}</span>
 					<button
 						type="button"
 						onClick={retry}
@@ -411,14 +411,14 @@ export default function Statistics({
 
 			{!showStageDurations && crossFilter && (
 				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-surface-2/60 panel-gutter py-2 text-xs">
-					<span className="font-mono text-ink-2">{`Filter: ${crossFilter.kind}=${crossFilter.value}`}</span>
+					<span className="font-mono text-ink-2">{t("stats.crossFilter", { kind: crossFilter.kind, value: crossFilter.value })}</span>
 					<div className="flex items-center gap-2">
 						{crossFilter.kind !== "project" && (
 							<Link
 								to={statisticsTasksHref({ [crossFilter.kind]: crossFilter.value }, routeScope)}
 								className="font-medium text-accent-text hover:underline focus-ring"
 							>
-								Open in Tasks
+								{t("stats.openInTasks")}
 							</Link>
 						)}
 						<button
@@ -426,7 +426,7 @@ export default function Statistics({
 							onClick={clearCrossFilter}
 							className="cursor-pointer rounded-chip border border-line bg-surface px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink focus-ring"
 						>
-							Clear
+							{t("stats.clearFilter")}
 						</button>
 					</div>
 				</div>
@@ -517,6 +517,7 @@ function CollapsibleDraftsSection({
 	snapshot: StatisticsSnapshot;
 	routeScope: StatisticsRouteScope;
 }) {
+	const { t } = useI18n();
 	const [open, setOpen] = useState(false);
 	const { waiting } = snapshot;
 
@@ -530,14 +531,14 @@ function CollapsibleDraftsSection({
 					className="inline-flex cursor-pointer items-center gap-2 font-medium text-ink hover:underline focus-ring"
 				>
 					<span className="font-mono text-ink-3">{open ? "▾" : "▸"}</span>
-					<span>{`Drafts to triage (${waiting.draftCount})`}</span>
-					<span className="font-mono text-ink-3">{`oldest ${waiting.oldestDraftDays}d`}</span>
+					<span>{t("stats.draftQueue", { count: waiting.draftCount })}</span>
+					<span className="font-mono text-ink-3">{t("stats.oldestDraft", { age: waiting.oldestDraftDays === null ? t("stageDurations.noData") : t("stats.daysShort", { days: waiting.oldestDraftDays }) })}</span>
 				</button>
 				<Link
 					to={statisticsRecordHref("/drafts", routeScope)}
 					className="font-mono text-[11px] text-accent-text hover:underline focus-ring"
 				>
-					Open drafts
+					{t("stats.openDrafts")}
 				</Link>
 			</div>
 			{open && (
@@ -545,7 +546,7 @@ function CollapsibleDraftsSection({
 					{waiting.drafts.slice(0, 8).map((draft) => (
 						<li key={`${draft.projectId ?? "."}:${draft.id}`} className="flex items-center justify-between gap-2 py-1.5">
 							<span className="min-w-0 truncate text-ink">{`${draft.id}  ${draft.title}`}</span>
-							<span className="shrink-0 font-mono text-ink-3">{`${draft.ageDays}d`}</span>
+							<span className="shrink-0 font-mono text-ink-3">{t("stats.daysShort", { days: draft.ageDays })}</span>
 						</li>
 					))}
 				</ul>
@@ -575,22 +576,22 @@ function LiveActionCards({
 			? statisticsRecordHref("/decisions", routeScope)
 			: statisticsTasksHref({ needsFeedback: "true" }, routeScope);
 
-	const blockedParts = [`${bottlenecks.blockedByWorkCount} open work`];
-	if (bottlenecks.blockedByUnknownCount > 0) blockedParts.push(`${bottlenecks.blockedByUnknownCount} unknown`);
-	if (bottlenecks.blockedByAbandonedCount > 0) blockedParts.push(`${bottlenecks.blockedByAbandonedCount} archived`);
+	const blockedParts = [t("stats.blockedOpenWork", { count: bottlenecks.blockedByWorkCount })];
+	if (bottlenecks.blockedByUnknownCount > 0) blockedParts.push(t("stats.blockedUnknown", { count: bottlenecks.blockedByUnknownCount }));
+	if (bottlenecks.blockedByAbandonedCount > 0) blockedParts.push(t("stats.blockedArchived", { count: bottlenecks.blockedByAbandonedCount }));
 
 	return (
 		<div className="border-b border-line-soft panel-gutter py-4">
 			<div className="mb-2.5 flex items-center justify-between gap-2">
-				<h2 className="section-caption">Now</h2>
-				<span className="font-mono text-[11px] text-ink-3">Live board queue</span>
+				<h2 className="section-caption">{t("stats.now")}</h2>
+				<span className="font-mono text-[11px] text-ink-3">{t("stats.liveQueue")}</span>
 			</div>
 
 			<div className="grid gap-2.5 sm:grid-cols-2 @3xl:grid-cols-4">
 				<LiveCard
 					title={t("stats.waitingOnYou")}
 					count={summary.waitingOnHumanCount}
-					meta={`${waiting.openQuestionsCount} questions · ${waiting.proposedDecisionsCount} decisions`}
+					meta={t("stats.waitingSummary", { questions: waiting.openQuestionsCount, decisions: waiting.proposedDecisionsCount })}
 					tone={summary.waitingOnHumanCount > 0 ? "you" : "default"}
 					href={needsYouHref}
 				/>
@@ -602,16 +603,16 @@ function LiveActionCards({
 					onClick={onOpenBottlenecks}
 				/>
 				<LiveCard
-					title="Execution risk"
+					title={t("stats.executionRisk")}
 					count={riskTotal}
-					meta={`${rigor.collisionPairs.length} collisions · ${bottlenecks.stalledWipTasks.total} stale WIP · ${summary.overdueCount} overdue`}
+					meta={t("stats.riskSummary", { collisions: rigor.collisionPairs.length, stalled: bottlenecks.stalledWipTasks.total, overdue: summary.overdueCount })}
 					tone={riskTotal > 0 ? "blocked" : "default"}
 					href={statisticsTasksHref(activeStatuses.length > 0 ? { status: activeStatuses } : { type: "bug" }, routeScope)}
 				/>
 				<LiveCard
 					title={t("stats.readyNow")}
 					count={summary.readyCount}
-					meta={`${summary.unassignedReadyCount} unassigned · ${summary.inProgressCount} active`}
+					meta={t("stats.readySummary", { unassigned: summary.unassignedReadyCount, active: summary.inProgressCount })}
 					tone={summary.readyCount > 0 ? "accent" : "default"}
 					href={statisticsTasksHref({ ready: "true" }, routeScope)}
 				/>
@@ -695,11 +696,11 @@ function PulseTabView({
 	}));
 
 	const leadTimeDisplay = formatDurationHoursOrDays(timings.leadTime.medianHours, timings.leadTime.medianDays);
-	const periodLabel = trends.windowDays === null ? t("stats.windowAll") : `${trends.windowDays}d`;
+	const periodLabel = trends.windowDays === null ? t("stats.windowAll") : t("stats.daysShort", { days: trends.windowDays });
 	const heatmapHeading =
 		trends.dailyActivity.length === 112
 			? t("stats.activityRhythm")
-			: `${t("stats.activityRhythm").replace(/\s*\([^)]*\)/, "")} (${trends.dailyActivity.length}d)`;
+			: t("stats.activityWindow", { window: t("stats.daysShort", { days: trends.dailyActivity.length }) });
 
 	const filteredCreatedRefs = recentRefs.created.filter((item) => matchesStatisticsCrossFilter(item, crossFilter));
 	const filteredUpdatedRefs = recentRefs.updated.filter((item) => matchesStatisticsCrossFilter(item, crossFilter));
@@ -743,9 +744,9 @@ function PulseTabView({
 
 			<div className="border-b border-line-soft panel-gutter py-4">
 				<div className="mb-3 flex items-center justify-between gap-2">
-					<h2 className="section-caption">{`Selected period (${periodLabel})`}</h2>
+					<h2 className="section-caption">{t("stats.selectedPeriod", { window: periodLabel })}</h2>
 					<span className="font-mono text-xs text-ink-3">
-						{`Trailing 8w median: ${t("stats.perWeek", { value: trends.trailingPace.medianPerWeek })}`}
+						{t("stats.trailingMedian", { pace: t("stats.perWeek", { value: trends.trailingPace.medianPerWeek }) })}
 					</span>
 				</div>
 
@@ -837,7 +838,7 @@ function PulseTabView({
 
 				<Section
 					title={heatmapHeading}
-					badge={<span className="font-mono text-xs text-ink-3">{`${trends.dailyActivity.length}d`}</span>}
+					badge={<span className="font-mono text-xs text-ink-3">{t("stats.daysShort", { days: trends.dailyActivity.length })}</span>}
 				>
 					<div className="panel-gutter">
 						<ActivityHeatmap days={trends.dailyActivity} lessLabel={t("stats.less")} moreLabel={t("stats.more")} />

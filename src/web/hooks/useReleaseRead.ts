@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useReducer, useState } from "react";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import type { ApiClient } from "../lib/api";
 
-type ReleaseRead<T> = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; value: T };
+type ReleaseRead<T> = { state: "loading" } | { state: "error"; error: unknown } | { state: "ready"; value: T };
 
 export function releaseErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -22,7 +22,7 @@ export function useReleaseRead<T>(read: (api: ApiClient) => Promise<T>) {
 				if (active) setResult({ state: "ready", value });
 			},
 			(error) => {
-				if (active) setResult({ state: "error", message: releaseErrorMessage(error) });
+				if (active) setResult({ state: "error", error });
 			},
 		);
 		return () => {

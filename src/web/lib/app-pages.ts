@@ -13,7 +13,7 @@ export const APP_PAGES = {
 	tasks: { path: "/tasks", label: "Tasks", labelKey: "nav.tasks" as TranslationKey },
 	architecture: { path: "/architecture", label: "Architecture", labelKey: "nav.architecture" as TranslationKey },
 	milestones: { path: "/milestones", label: "Milestones", labelKey: "nav.milestones" as TranslationKey },
-	releases: { path: "/releases", label: "Релизы", labelKey: null },
+	releases: { path: "/releases", label: "Releases", labelKey: "nav.releases" as TranslationKey },
 	drafts: { path: "/drafts", label: "Drafts", labelKey: "nav.drafts" as TranslationKey },
 	statistics: { path: "/statistics", label: "Statistics", labelKey: "nav.statistics" as TranslationKey },
 	documents: { path: "/documentation", label: "Docs", labelKey: "nav.docs" as TranslationKey },

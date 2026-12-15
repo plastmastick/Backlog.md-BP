@@ -1,5 +1,7 @@
+import type { BigIntStats } from "node:fs";
 import { copyFile, lstat, open, readlink, realpath, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { legacyTaskGeneration, preserveTaskGeneration } from "../utils/task-generation.ts";
 import { installFileNoReplace } from "./duplicate-task-repair.ts";
 
 /**
@@ -15,6 +17,8 @@ export interface MoveFileOperations {
 	copyFile: (sourcePath: string, targetPath: string) => Promise<void>;
 	unlink: (path: string) => Promise<void>;
 }
+
+const sameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
 
 /**
  * Move one record file to another folder without ever replacing a file that is already there. It
@@ -34,18 +38,20 @@ export interface MoveFileOperations {
  * the error names it as the file to delete by hand.
  *
  * A regular file is hard-linked under its new name. Where a hard link is not possible, the name is
- * claimed with an empty file first and the content is copied into it. A symbolic link is recreated
- * rather than followed, so the record stays a link to the same file; a relative link is rewritten,
+ * claimed with an empty file first and the content is copied into it. For tasks, the copy can
+ * carry forward the legacy file identity in the header without rewriting the source. A symbolic link
+ * is recreated rather than followed, so the record stays a link to the same file; a relative link is rewritten,
  * because the path it stores is resolved from the directory the link itself lives in.
  */
 export async function moveWithoutReplacing(
 	sourcePath: string,
 	targetPath: string,
-	operations: Partial<MoveFileOperations> = {},
+	operations: Partial<MoveFileOperations> & { preserveGeneration?: boolean } = {},
 ): Promise<void> {
 	const files: MoveFileOperations = { link: installFileNoReplace, copyFile, unlink, ...operations };
-	const source = await lstat(sourcePath);
-	let contentMissing = false;
+	const source = await lstat(sourcePath, { bigint: true });
+	let copyTarget: Awaited<ReturnType<typeof open>> | undefined;
+	let targetIdentity: BigIntStats | undefined;
 
 	// Each of these creates the target or fails with EEXIST because the name is taken.
 	if (source.isSymbolicLink()) {
@@ -61,19 +67,65 @@ export async function moveWithoutReplacing(
 			await files.link(sourcePath, targetPath);
 		} catch (error) {
 			if (!HARD_LINK_UNAVAILABLE.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
-			// Writable even for a read-only source, so the copy can fill it; copyFile then gives it the source's mode.
-			await (await open(targetPath, "wx", (source.mode & 0o777) | 0o200)).close();
-			contentMissing = true;
+			// Keep the handle to the name we claimed so the marked copy never reopens a substituted path.
+			copyTarget = await open(targetPath, "wx", Number(source.mode & 0o777n) | 0o200);
 		}
 	}
 
 	// The target exists and this call created it, so the name is this call's own to remove.
 	try {
-		if (contentMissing) await files.copyFile(sourcePath, targetPath);
+		if (copyTarget) {
+			targetIdentity = await copyTarget.stat({ bigint: true });
+			const generation = operations.preserveGeneration && source.isFile() ? legacyTaskGeneration(source) : undefined;
+			let replacement: string | undefined;
+			if (generation) {
+				const input = await open(sourcePath, "r");
+				try {
+					if (legacyTaskGeneration(await input.stat({ bigint: true })) !== generation) {
+						throw new Error("Task changed before it could be copied.");
+					}
+					const bytes = await input.readFile();
+					const text = bytes.toString("utf8");
+					if (!bytes.equals(Buffer.from(text))) throw new Error("Cannot preserve task identity in a non-UTF-8 file.");
+					replacement = preserveTaskGeneration(text, generation);
+				} finally {
+					await input.close();
+				}
+			}
+			if (replacement === undefined) {
+				await copyTarget.close();
+				copyTarget = undefined;
+				await files.copyFile(sourcePath, targetPath);
+			} else {
+				await copyTarget.writeFile(replacement);
+				await copyTarget.chmod(Number(source.mode & 0o777n));
+				await copyTarget.sync();
+				await copyTarget.close();
+				copyTarget = undefined;
+			}
+			if (!sameFile(targetIdentity, await lstat(targetPath, { bigint: true }))) {
+				throw new Error("Move target changed while the task was being copied.");
+			}
+			if (generation) {
+				const current = await lstat(sourcePath, { bigint: true });
+				if (
+					legacyTaskGeneration(current) !== generation ||
+					current.mtimeNs !== source.mtimeNs ||
+					current.ctimeNs !== source.ctimeNs
+				) {
+					throw new Error("Task changed while it was being copied.");
+				}
+			}
+		}
 		await files.unlink(sourcePath);
 	} catch (error) {
+		await copyTarget?.close().catch(() => undefined);
 		// The failure above is the one to report. If the target cannot be removed either, two files
 		// are left for one record, so the report also names the target as the file to delete.
+		if (targetIdentity) {
+			const current = await lstat(targetPath, { bigint: true }).catch(() => undefined);
+			if (!current || !sameFile(targetIdentity, current)) throw error;
+		}
 		try {
 			await files.unlink(targetPath);
 		} catch {

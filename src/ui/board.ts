@@ -11,6 +11,7 @@ import { copyToClipboard } from "../utils/clipboard.ts";
 import { areLabelSelectionsEqual, collectAvailableLabels } from "../utils/label-filter.ts";
 import { createMilestoneFilterValueResolver } from "../utils/milestone-filter.ts";
 import { getPriorityOptions } from "../utils/priority-config.ts";
+import { canonicalTaskId } from "../utils/task-id.ts";
 import { applyTaskFilters, createTaskSearchIndex } from "../utils/task-search.ts";
 import { compareTaskIds, sortTasks } from "../utils/task-sorting.ts";
 import { getTaskTypeValues, resolveTaskTypeValues } from "../utils/task-type-config.ts";
@@ -1310,6 +1311,10 @@ export async function renderBoardTui(
 						statuses: configuredWorkflowStatuses,
 						types: options?.types,
 						priorities: options?.priorities,
+						loadBoardProjects: async () => {
+							const core = options?.core ?? (options?.createTask ? undefined : await getCore());
+							return (await core?.filesystem.loadConfig({ useCache: false }))?.boardProjects;
+						},
 						persist: async (input) => {
 							if (options?.createTask) return options.createTask(input);
 							const core = await getCore();
@@ -1718,7 +1723,7 @@ export async function renderBoardTui(
 				const core = await getCore();
 				const config = await core.fs.loadConfig();
 
-				const { movedTasks, changedTasks, failures } = await core.moveTasksToStatus({
+				const { movedTasks, changedTasks, failures, commitWarning, lockWarning } = await core.moveTasksToStatus({
 					taskIds,
 					targetStatus,
 					orderedTaskIds,
@@ -1733,10 +1738,23 @@ export async function renderBoardTui(
 				moveOp = null;
 				renderView();
 
-				if (failures.length > 0) {
-					const details = failures.map((failure) => `${failure.taskId}: ${failure.reason}`).join("; ");
-					showTransientFooter(` {red-fg}Could not move ${failures.length} of the selected tasks: ${details}{/}`, 6000);
-				}
+				const requested = new Set(taskIds.map((id) => canonicalTaskId(id)));
+				const failedMoves = failures.filter(({ taskId }) => requested.has(canonicalTaskId(taskId)));
+				const failedOrder = failures.filter(({ taskId }) => !requested.has(canonicalTaskId(taskId)));
+				const describe = ({ taskId, reason }: { taskId: string; reason: string }) => `${taskId}: ${reason}`;
+				const warning = [
+					failedMoves.length
+						? `Could not move ${failedMoves.length} of the selected tasks: ${failedMoves.map(describe).join("; ")}`
+						: undefined,
+					failedOrder.length
+						? `Could not update the order of other cards: ${failedOrder.map(describe).join("; ")}`
+						: undefined,
+					lockWarning,
+					commitWarning,
+				]
+					.filter(Boolean)
+					.join("; ");
+				if (warning) showTransientFooter(` {yellow-fg}${warning}{/}`, 6000);
 			} catch (error) {
 				// On error, cancel the move and restore original positions
 				if (process.env.DEBUG) {
@@ -1798,7 +1816,7 @@ export async function renderBoardTui(
 				const config = await core.fs.loadConfig();
 
 				// Persist the move using core API
-				const { updatedTask, changedTasks } = await core.reorderTask({
+				const { updatedTask, changedTasks, failures, commitWarning, lockWarning } = await core.reorderTask({
 					taskId,
 					targetStatus,
 					orderedTaskIds,
@@ -1815,6 +1833,10 @@ export async function renderBoardTui(
 
 				// Render with updated local state
 				renderView();
+				const warning = [...failures.map(({ taskId, reason }) => `${taskId}: ${reason}`), lockWarning, commitWarning]
+					.filter(Boolean)
+					.join("; ");
+				if (warning) showTransientFooter(` {yellow-fg}${warning}{/}`, 6000);
 			} catch (error) {
 				// On error, cancel the move and restore original position
 				if (process.env.DEBUG) {

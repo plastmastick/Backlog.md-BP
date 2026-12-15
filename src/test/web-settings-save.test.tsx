@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, expect, it, jest, spyOn } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { applyBrowserConfigUpdates } from "../core/config-schema.ts";
 import type { BacklogConfig } from "../types/index.ts";
 import Settings from "../web/components/Settings.tsx";
+import UsersPage from "../web/components/UsersPage.tsx";
 import { BrowserAccessProvider } from "../web/contexts/BrowserAccessContext.tsx";
+import { I18nProvider, useI18n } from "../web/contexts/I18nContext.tsx";
+import { ApiClient } from "../web/lib/api.ts";
 import { comboboxValue, findCombobox, selectComboboxOption, setNativeInputValue } from "./react-dom-input.ts";
 
 const originalFetch = globalThis.fetch;
@@ -52,8 +56,9 @@ const config: BacklogConfig = {
  * Answers the page's requests with `config` and returns the body of every save it receives. With `refuseSaves` set,
  * the server answers every save with an error.
  */
-function serveConfig({ refuseSaves = false } = {}): Record<string, unknown>[] {
+function serveConfig({ refuseSaves = false, initial = config }: { refuseSaves?: boolean; initial?: BacklogConfig } = {}): Record<string, unknown>[] {
 	const writes: Record<string, unknown>[] = [];
+	let current = initial;
 	globalThis.fetch = (async (input, init) => {
 		const path = String(input);
 		if (path.endsWith("/statuses")) return Response.json(config.statuses);
@@ -61,15 +66,23 @@ function serveConfig({ refuseSaves = false } = {}): Record<string, unknown>[] {
 			const body = JSON.parse(String(init.body)) as Record<string, unknown>;
 			writes.push(body);
 			if (refuseSaves) return Response.json({ error: "Refused" }, { status: 500 });
-			return Response.json({ ...config, ...body });
+			const applied = applyBrowserConfigUpdates(current, body);
+			if (!applied.ok) return Response.json({ error: applied.error }, { status: 400 });
+			current = applied.next;
+			return Response.json(current);
 		}
-		return Response.json(config);
+		return Response.json(current);
 	}) as typeof fetch;
 	return writes;
 }
 
 /** Renders the Settings page, as a published site shows it when `readOnly` is set. */
-async function renderSettings({ readOnly = false } = {}) {
+function SetRussian() {
+	const { setPreference } = useI18n();
+	return <button type="button" onClick={() => setPreference("ru")}>Switch to RU</button>;
+}
+
+async function renderSettings({ readOnly = false, languageTest = false } = {}) {
 	const container = document.getElementById("root")!;
 	root = createRoot(container);
 	const page = readOnly ? (
@@ -79,7 +92,7 @@ async function renderSettings({ readOnly = false } = {}) {
 	) : (
 		<Settings />
 	);
-	await act(async () => root?.render(page));
+	await act(async () => root?.render(languageTest ? <I18nProvider initialPreference="en"><SetRussian />{page}</I18nProvider> : page));
 	return container;
 }
 
@@ -158,6 +171,204 @@ it("moves focus to the first field Save finds invalid, and sends nothing", async
 	// Save sits in the header, so the message under the field can be out of view.
 	expect(document.activeElement).toBe(projectName);
 	expect(writes).toHaveLength(0);
+});
+
+it.each([
+	["key", "bad key", "must start with a letter or digit", "Ключ проекта должен начинаться"],
+	["name", " ", "non-empty project name", "Введите непустое название проекта"],
+	["code", "1a", "The code must start", "Код должен начинаться"],
+	["code", "sam", "ignoring case", "без учёта регистра"],
+] as const)("retranslates the displayed project %s error without saving or changing fields (%s)", async (fieldName, value, en, ru) => {
+	const writes = serveConfig({ initial: { ...config, boardProjects: [{ key: "sample", name: "Sample project", code: "SAM" }] } });
+	await renderSettings({ languageTest: true });
+	await act(async () => button("Add project").click());
+	const newFields = { key: field("#board-project-1-key"), name: field("#board-project-1-name"), code: field("#board-project-1-code") };
+	const values = { key: "other", name: "Sample actual input", code: "OTH", [fieldName]: value };
+	await act(async () => {
+		for (const name of ["key", "name", "code"] as const) setNativeInputValue(newFields[name], values[name]);
+	});
+	await act(async () => button("Save").click());
+	const invalid = newFields[fieldName];
+	const issue = () => document.getElementById(invalid.getAttribute("aria-describedby") ?? "")?.textContent;
+	expect(issue()).toContain(en);
+	expect(document.activeElement).toBe(invalid);
+	await act(async () => button("Switch to RU").click());
+	expect(issue()).toContain(ru);
+	for (const name of ["key", "name", "code"] as const) expect(newFields[name].value).toBe(values[name]);
+	expect(writes).toEqual([]);
+});
+
+it("validates color input and can reset the saved override", async () => {
+	const writes = serveConfig();
+	await renderSettings();
+	const color = field("#task-type-color-0");
+	await act(async () => setNativeInputValue(color, "red"));
+	await act(async () => button("Save").click());
+	expect(writes).toEqual([]);
+	expect(color.getAttribute("aria-invalid")).toBe("true");
+	expect(document.activeElement).toBe(color);
+	await act(async () => setNativeInputValue(color, "#16354a"));
+	jest.useFakeTimers();
+	await act(async () => button("Save").click());
+	expect(writes[0]?.taskTypeColors).toEqual({ bug: "#16354a" });
+	const reset = color.parentElement?.querySelector("button");
+	if (!reset) throw new Error("Missing reset control");
+	await act(async () => reset.click());
+	await act(async () => button("Save").click());
+	expect(writes[1]?.taskTypeColors).toEqual({});
+	await act(async () => jest.runAllTimers());
+});
+
+it("does not undo a color reset from another tab when saving only the port", async () => {
+	const writes = serveConfig({ initial: { ...config, taskTypeColors: { bug: "#16354a" } } });
+	await renderSettings();
+	const color = field("#task-type-color-0");
+	expect(color.value).toBe("#16354a");
+	const reset = await new ApiClient().updateConfig({ ...config, taskTypeColors: {} });
+	expect(reset.taskTypeColors).toEqual({});
+	await act(async () => setNativeInputValue(field("#defaultPort"), "7342"));
+	jest.useFakeTimers();
+	await act(async () => button("Save").click());
+	expect(writes).toHaveLength(2);
+	expect(writes[1]?.defaultPort).toBe(7342);
+	expect(writes[1]).not.toHaveProperty("taskTypeColors");
+	expect(color.value).toBe("");
+	await act(async () => jest.runAllTimers());
+});
+
+it.each(["rename", "add"] as const)("keeps a catalog updated by another tab (%s) when saving the port", async (change) => {
+	const first = { key: "sample", name: "Sample project", code: "SMP" };
+	const original = { ...config, boardProjects: [first] };
+	const writes = serveConfig({ initial: original });
+	await renderSettings();
+	const name = field("#board-project-0-name");
+	const externalCatalog = change === "rename"
+		? [{ ...first, name: "Renamed project" }]
+		: [first, { key: "other", name: "Other project", code: "OTH" }];
+	await new ApiClient().updateConfig({ ...original, boardProjects: externalCatalog });
+	// The normalized name is unchanged even if the user typed surrounding spaces.
+	await act(async () => {
+		setNativeInputValue(name, ` ${first.name} `);
+		setNativeInputValue(field("#defaultPort"), "7342");
+	});
+	jest.useFakeTimers();
+	await act(async () => button("Save").click());
+	expect(writes).toHaveLength(2);
+	expect(writes[1]?.defaultPort).toBe(7342);
+	const saved = await new ApiClient().fetchConfig();
+	expect(saved.defaultPort).toBe(7342);
+	expect(saved.boardProjects).toEqual(externalCatalog);
+	expect(writes[1]).not.toHaveProperty("boardProjects");
+	expect(name.value).toBe(externalCatalog[0]!.name);
+	expect(document.querySelector('[role="alert"]')).toBeNull();
+	await act(async () => setNativeInputValue(name, "Project renamed on purpose"));
+	await act(async () => button("Save").click());
+	const editedCatalog = externalCatalog.map((entry) => entry.key === first.key ? { ...entry, name: "Project renamed on purpose" } : entry);
+	expect(writes[2]?.boardProjects).toEqual(editedCatalog);
+	expect((await new ApiClient().fetchConfig()).boardProjects).toEqual(editedCatalog);
+	await act(async () => jest.runAllTimers());
+});
+
+it("sets and resets a color for the custom task type constructor", async () => {
+	const writes = serveConfig({ initial: { ...config, types: ["constructor"], taskTypeColors: {} } });
+	await renderSettings();
+	const fieldColor = field("#task-type-color-0");
+	expect(fieldColor.value).toBe("");
+	await act(async () => setNativeInputValue(fieldColor, "#16354a"));
+	jest.useFakeTimers();
+	await act(async () => button("Save").click());
+	expect(writes[0]?.taskTypeColors).toEqual({ constructor: "#16354a" });
+	await act(async () => button("Reset color").click());
+	await act(async () => button("Save").click());
+	expect(writes[1]?.taskTypeColors).toEqual({});
+	expect(fieldColor.value).toBe("");
+	expect(fieldColor.parentElement?.querySelector("span")?.style.backgroundColor).toBe("");
+	expect(button("Save").disabled).toBe(true);
+	await act(async () => jest.runAllTimers());
+});
+
+it.each([false, true])("shows participant roles without optimistic writes (read-only: %s)", async (readOnly) => {
+	const read = spyOn(ApiClient.prototype, "fetchParticipantRoles").mockResolvedValue([
+		{ login: "@sample-first", role: "Analyst" }, { login: "@sample-second", role: null },
+	]);
+	const updates = spyOn(ApiClient.prototype, "updateParticipantRole").mockResolvedValue(undefined);
+	try {
+		const container = document.getElementById("root")!;
+		root = createRoot(container);
+		await act(async () => root?.render(<BrowserAccessProvider snapshot={readOnly ? { version: "test", config } : undefined}>
+			<UsersPage />
+		</BrowserAccessProvider>));
+		expect(container.textContent).toContain("@sample-first");
+		expect(container.textContent).toContain("@sample-second");
+		if (readOnly) {
+			expect(container.querySelector("select")).toBeNull();
+			expect(container.textContent).toContain("Analyst");
+			expect(updates).not.toHaveBeenCalled();
+			return;
+		}
+		const select = field<HTMLSelectElement>('select[aria-label="Role for @sample-first"]');
+		const choose = (value: string) => act(async () => {
+			select.value = value;
+			select.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		updates.mockRejectedValueOnce(new Error("Refused"));
+		await choose("PO");
+		expect(select.value).toBe("Analyst");
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("previous value");
+		await choose("QA");
+		expect(select.value).toBe("QA");
+		await choose("");
+		expect(select.value).toBe("");
+		expect(updates.mock.calls).toEqual([["@sample-first", "PO"], ["@sample-first", "QA"], ["@sample-first", null]]);
+	} finally {
+		read.mockRestore();
+		updates.mockRestore();
+	}
+});
+
+it("adds a board project, validates its fields, and locks its key and code after save", async () => {
+	const writes = serveConfig();
+	await renderSettings();
+	await act(async () => button("Add project").click());
+	await act(async () => button("Save").click());
+	expect(writes).toEqual([]);
+	const key = field('input[name="key"]');
+	const name = field('input[name="name"]');
+	const code = field('input[name="code"]');
+	expect(document.activeElement).toBe(key);
+	expect(key.getAttribute("aria-invalid")).toBe("true");
+	expect(document.getElementById(key.getAttribute("aria-describedby") ?? "")?.textContent).toContain("The project key");
+	await act(async () => {
+		setNativeInputValue(key, "alpha");
+		setNativeInputValue(name, "Sample Alpha");
+		setNativeInputValue(code, "ALP");
+	});
+	jest.useFakeTimers();
+	await act(async () => button("Save").click());
+	expect(writes[0]?.boardProjects).toEqual([{ key: "alpha", name: "Sample Alpha", code: "ALP" }]);
+	expect(key.readOnly).toBe(true);
+	expect(name.readOnly).toBe(false);
+	expect(code.readOnly).toBe(true);
+	await act(async () => button("Add project").click());
+	const nextKey = field("#board-project-1-key");
+	const nextName = field("#board-project-1-name");
+	const nextCode = field("#board-project-1-code");
+	await act(async () => {
+		setNativeInputValue(nextKey, "beta");
+		setNativeInputValue(nextName, "Sample Beta");
+		setNativeInputValue(nextCode, "alp");
+		button("Save").click();
+	});
+	expect(writes).toHaveLength(1);
+	expect(document.activeElement).toBe(nextCode);
+	expect(nextCode.getAttribute("aria-invalid")).toBe("true");
+	expect(document.getElementById(nextCode.getAttribute("aria-describedby") ?? "")?.textContent).toContain("ignoring case");
+	expect(document.querySelector('[aria-label="Remove unsaved project 1"]')).toBeNull();
+	await act(async () => button("Remove row").click());
+	expect(document.querySelector("#board-project-1-key")).toBeNull();
+	expect(key.value).toBe("alpha");
+	expect(button("Save").disabled).toBe(true);
+	await act(async () => jest.runAllTimers());
 });
 
 it("shows a published site's settings as text, without controls that cannot save", async () => {

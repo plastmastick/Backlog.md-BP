@@ -5,9 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { TaskDetail } from "../core/task-detail.ts";
 import { toTaskDetail } from "../core/task-detail.ts";
-import type { Task } from "../types/index.ts";
+import type { BoardProject, Task } from "../types/index.ts";
 import DraftsList from "../web/components/DraftsList.tsx";
 import TaskDetails from "../web/components/TaskDetails.tsx";
+import { ProjectProvider } from "../web/contexts/ProjectContext.tsx";
 import { TaskIdIndexProvider } from "../web/contexts/TaskIdIndexContext.tsx";
 import { ThemeProvider } from "../web/contexts/ThemeContext.tsx";
 import { taskRouteOf } from "../web/lib/task-links.ts";
@@ -22,6 +23,7 @@ function draft(id: string, title: string): Task {
 		id,
 		title,
 		status: "Draft",
+		filePath: `backlog/drafts/${id.toLowerCase()} - Sample.md`,
 		assignee: [],
 		labels: [],
 		dependencies: [],
@@ -77,7 +79,10 @@ function LocationProbe() {
 	return null;
 }
 
-async function renderDrafts({ onNewDraft = () => {} }: { onNewDraft?: () => void } = {}): Promise<HTMLElement> {
+async function renderDrafts({
+	onNewDraft = () => {},
+	boardProjects,
+}: { onNewDraft?: () => void; boardProjects?: BoardProject[] } = {}): Promise<HTMLElement> {
 	const container = setupDom();
 	activeRoot = createRoot(container);
 	await act(async () => {
@@ -85,7 +90,11 @@ async function renderDrafts({ onNewDraft = () => {} }: { onNewDraft?: () => void
 			<MemoryRouter initialEntries={["/drafts"]}>
 				<LocationProbe />
 				<ThemeProvider>
-					<DraftsList onNewDraft={onNewDraft} statuses={STATUSES} />
+					<ProjectProvider config={boardProjects ? {
+						projectName: "Sample board", statuses: STATUSES, labels: [], dateFormat: "yyyy-mm-dd", boardProjects,
+					} : null}>
+						<DraftsList onNewDraft={onNewDraft} statuses={STATUSES} />
+					</ProjectProvider>
 				</ThemeProvider>
 			</MemoryRouter>,
 		);
@@ -213,10 +222,34 @@ describe("Web drafts list", () => {
 		await click(buttonNamed(draftRow(container, "DRAFT-1"), "Promote to task DRAFT-1"));
 		await waitFor(() => container.querySelector("[role='alert']") !== null);
 
-		expect(container.querySelector("[role='alert']")?.textContent).toContain("Conflict");
+		expect(container.querySelector("[role='alert']")?.textContent).toContain("Draft is locked");
 		expect(container.textContent).toContain("First draft");
 		// Retry reloads the list, which a failed promotion does not need.
 		expect(buttonNamed(container, "Retry")).toBeUndefined();
+	});
+
+	it("requires a project to promote an unassigned draft when a catalog is enabled", async () => {
+		const promotions: unknown[] = [];
+		globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method !== "POST") return Response.json([draft("DRAFT-1", "Example draft")]);
+			promotions.push(JSON.parse(String(init.body)));
+			return Response.json({ success: true });
+		}) as unknown as typeof globalThis.fetch;
+		const container = await renderDrafts({ boardProjects: [{ key: "alpha", name: "Sample Alpha", code: "ALP" }] });
+		const row = draftRow(container, "DRAFT-1");
+		const promote = buttonNamed(row, "Promote to task DRAFT-1");
+		expect(promote?.getAttribute("aria-disabled")).toBe("true");
+		await click(promote);
+		expect(promotions).toEqual([]);
+		const select = row.querySelector<HTMLSelectElement>("select")!;
+		await click(select);
+		expect(currentAddress).toBe("/drafts");
+		await act(async () => {
+			select.value = "alpha";
+			select.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		await click(promote);
+		expect(promotions).toEqual([{ projectKey: "alpha" }]);
 	});
 
 	it("keeps the newest read when an older read lands after it", async () => {
@@ -349,6 +382,7 @@ describe("Task view status field", () => {
 
 		// A draft is promoted with Promote to task on the Drafts page, so its status here is shown, not a second way to promote.
 		expect(container.querySelector("[role='combobox'][aria-label='Task status']")).toBeNull();
+		expect(container.querySelector("#history")).toBeNull();
 		const statusRow = Array.from(container.querySelectorAll("dt")).find((term) => term.textContent === "Status");
 		expect(statusRow?.nextElementSibling?.textContent).toBe("Draft");
 	});

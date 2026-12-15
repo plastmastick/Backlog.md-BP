@@ -14,6 +14,7 @@ import MarkdownEditor from "../web/components/MarkdownEditor.tsx";
 import MermaidMarkdown from "../web/components/MermaidMarkdown.tsx";
 import TaskDetails from "../web/components/TaskDetails.tsx";
 import { BrowserAccessProvider } from "../web/contexts/BrowserAccessContext.tsx";
+import { I18nProvider } from "../web/contexts/I18nContext.tsx";
 import { TaskIdIndexProvider } from "../web/contexts/TaskIdIndexContext.tsx";
 import { ThemeProvider } from "../web/contexts/ThemeContext.tsx";
 import type { DecisionWithDetail, DocumentWithDetail } from "../web/lib/api.ts";
@@ -97,7 +98,7 @@ async function mount(node: ReactNode, initialEntry = "/") {
 		root?.render(
 			<ThemeProvider>
 				<BrowserAccessProvider>
-					<MemoryRouter initialEntries={[initialEntry]}>{node}</MemoryRouter>
+					<MemoryRouter key={initialEntry} initialEntries={[initialEntry]}>{node}</MemoryRouter>
 				</BrowserAccessProvider>
 			</ThemeProvider>,
 		);
@@ -111,6 +112,25 @@ function findButton(label: string): HTMLButtonElement | undefined {
 }
 
 describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
+	it("localizes the empty documents list and distinguishes a missing document from a server error", async () => {
+		let status = 404;
+		globalThis.fetch = (async () => Response.json({ error: "Sample diagnostic" }, { status })) as unknown as typeof fetch;
+		await mount(<I18nProvider initialPreference="ru"><Routes>
+			<Route path="/documentation" element={<DocumentationIndex docs={[]} isLoading={false} onRetry={() => {}} />} />
+		</Routes></I18nProvider>, "/documentation");
+		expect(container.textContent).toContain("Документов пока нет");
+		await mount(<I18nProvider initialPreference="ru"><Routes>
+			<Route path="/documentation/:id" element={<DocumentationDetail refreshVersion={0} onRefreshData={async () => {}} />} />
+		</Routes></I18nProvider>, "/documentation/doc-980");
+		expect(container.querySelector('[role="alert"]')?.textContent).toBe("Документ doc-980 не найден");
+		status = 403;
+		await mount(<I18nProvider initialPreference="ru"><Routes>
+			<Route path="/documentation/:id" element={<DocumentationDetail refreshVersion={1} onRefreshData={async () => {}} />} />
+		</Routes></I18nProvider>, "/documentation/doc-980");
+		expect(container.querySelector('[role="alert"]')?.textContent).toBe("Sample diagnostic");
+		expect(findButton("Повторить")).toBeDefined();
+	});
+
 	it("auto-links doc-N and decision-N references outside code/paths and rewrites workspace/standalone asset URLs", () => {
 		const docs: Document[] = [
 			{

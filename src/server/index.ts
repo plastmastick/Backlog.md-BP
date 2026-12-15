@@ -9,6 +9,12 @@ import { parseStatisticsWindowParam } from "../core/statistics.ts";
 import { loadWorkspaceStatistics } from "../core/statistics-loader.ts";
 import { collectSuperprojectDecisions, collectSuperprojectDocuments } from "../core/superproject-queries.ts";
 import {
+	normalizeTrackerLogin,
+	syncTracker,
+	TrackerContextChanged,
+	TrackerTaskNotFound,
+} from "../core/task-tracker.ts";
+import {
 	demoteWorkspaceDecision,
 	demoteWorkspaceDocument,
 	openWorkspaceRecords,
@@ -193,8 +199,16 @@ export class BacklogServer {
 	private runtimeWorkingDirectory: string | null = null;
 	private stopping?: Promise<void>;
 	private recordConnections = new AbortController();
+	private readonly trackerLogin: string | null;
 
-	constructor(project: string | { root?: string; file: string; projects: WorkspaceProject[] }) {
+	constructor(
+		project: string | { root?: string; file: string; projects: WorkspaceProject[] },
+		options: { trackerLogin?: string } = {},
+	) {
+		this.trackerLogin = normalizeTrackerLogin(options.trackerLogin);
+		if (options.trackerLogin !== undefined && !this.trackerLogin) {
+			throw new Error("--tracker-login requires a valid @login.");
+		}
 		if (typeof project === "string") {
 			const rootDir = resolve(project);
 			this.standaloneProject = new BrowserProject(rootDir);
@@ -268,7 +282,11 @@ export class BacklogServer {
 		};
 	}
 
-	private routes(rejectUntrustedBrowserRequest: RequestGuard, rejectUnsafeUuidRequest: RequestGuard): Routes {
+	private routes(
+		rejectUntrustedBrowserRequest: RequestGuard,
+		rejectUnsafeUuidRequest: RequestGuard,
+		rejectUnsafeTrackerRequest: RequestGuard,
+	): Routes {
 		const routes: Routes = { "/": spaIndexHtml };
 		if (this.standaloneProject) {
 			routes["/releases"] = spaIndexHtml;
@@ -286,6 +304,72 @@ export class BacklogServer {
 					guard(req, server) ?? (project && directoryConflict(project)) ?? handler(req, server);
 			}
 			routes[path] = methods;
+		}
+		const standalone = this.standaloneProject;
+		if (standalone) {
+			routes["/users"] = spaIndexHtml;
+			const trackerSecret = crypto.getRandomValues(new Uint8Array(32));
+			routes["/tracker"] = spaIndexHtml;
+			addHandlers(
+				"/api/tracker",
+				{
+					POST: async (req) => {
+						let body: unknown;
+						try {
+							body = await req.json();
+						} catch {
+							return Response.json({ error: "Expected a tracker request object." }, { status: 400 });
+						}
+						if (
+							!body ||
+							typeof body !== "object" ||
+							Array.isArray(body) ||
+							!(
+								Object.keys(body).length === 0 ||
+								((Object.keys(body).length === 3 || (Object.keys(body).length === 4 && "rowToken" in body)) &&
+									"taskId" in body &&
+									typeof body.taskId === "string" &&
+									body.taskId.trim() &&
+									"follow" in body &&
+									typeof body.follow === "boolean" &&
+									"context" in body &&
+									typeof body.context === "string" &&
+									(!("rowToken" in body) || typeof body.rowToken === "string"))
+							)
+						) {
+							return Response.json({ error: "Expected {} or {taskId, follow, context, rowToken?}." }, { status: 400 });
+						}
+						try {
+							const action =
+								"taskId" in body && "follow" in body && "context" in body
+									? {
+											taskId: body.taskId as string,
+											follow: body.follow as boolean,
+											context: body.context as string,
+											rowToken: "rowToken" in body ? (body.rowToken as string) : undefined,
+										}
+									: undefined;
+							return Response.json(
+								await syncTracker(standalone.core.filesystem.rootDir, trackerSecret, this.trackerLogin, action),
+								{
+									headers: NO_STORE_HEADERS,
+								},
+							);
+						} catch (error) {
+							if (error instanceof TrackerContextChanged)
+								return Response.json(
+									{ error: "Refresh the tracker before changing a subscription." },
+									{ status: 409, headers: NO_STORE_HEADERS },
+								);
+							return error instanceof TrackerTaskNotFound
+								? Response.json({ error: error.message }, { status: 404 })
+								: Response.json({ error: "Local tracker could not be updated." }, { status: 500 });
+						}
+					},
+				},
+				standalone,
+				rejectUnsafeTrackerRequest,
+			);
 		}
 
 		addHandlers("/api/workspace", { GET: async () => Response.json(await this.describeWorkspace()) });
@@ -540,7 +624,7 @@ export class BacklogServer {
 				return new Response("Forbidden", { status: 403 });
 			}
 		};
-		const rejectUnsafeUuidRequest: RequestGuard = (req, server) => {
+		const unsafeLocalRequest = (req: Request, server: Server<ProjectSocketData>) => {
 			const authority = trustedAuthority(req);
 			// Check the native TCP peer and this listener, not a forwarded host, origin or address.
 			const listener = server.hostname;
@@ -555,11 +639,26 @@ export class BacklogServer {
 				Number(authority.port || 80) !== server.port ||
 				new URL(req.url).origin !== authority.origin
 			) {
-				return uuidTaskError(403, "loopback_required", "Open the board on its local loopback address.");
+				return "loopback_required";
 			}
 			if ((req.method === "POST" || req.headers.has("origin")) && req.headers.get("origin") !== authority.origin) {
-				return uuidTaskError(403, "same_origin_required", "UUID task changes require the board's own origin.");
+				return "same_origin_required";
 			}
+		};
+		const rejectUnsafeUuidRequest: RequestGuard = (req, server) => {
+			const code = unsafeLocalRequest(req, server);
+			if (code) {
+				return uuidTaskError(
+					403,
+					code,
+					code === "loopback_required"
+						? "Open the board on its local loopback address."
+						: "UUID task changes require the board's own origin.",
+				);
+			}
+		};
+		const rejectUnsafeTrackerRequest: RequestGuard = (req, server) => {
+			if (unsafeLocalRequest(req, server)) return new Response("Forbidden", { status: 403 });
 		};
 
 		// Check if browser should open (config setting or CLI override)
@@ -581,7 +680,7 @@ export class BacklogServer {
 				port: finalPort,
 				hostname: address,
 				development: process.env.NODE_ENV === "development",
-				routes: this.routes(rejectUntrustedBrowserRequest, rejectUnsafeUuidRequest),
+				routes: this.routes(rejectUntrustedBrowserRequest, rejectUnsafeUuidRequest, rejectUnsafeTrackerRequest),
 				fetch: async (req: Request, server: Server<ProjectSocketData>) => {
 					const url = new URL(req.url);
 					if (url.pathname === GROMA_WORK_ROUTE_PREFIX || url.pathname.startsWith(`${GROMA_WORK_ROUTE_PREFIX}/`)) {

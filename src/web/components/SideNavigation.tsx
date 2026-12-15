@@ -1,4 +1,4 @@
-import { useProjectReleases, useWorkspace } from '../contexts/WorkspaceContext';
+import { useStandaloneLiveBoard, useWorkspace } from '../contexts/WorkspaceContext';
 import WorkspaceNavigation from './WorkspaceNavigation';
 import { useState, useEffect, useCallback, memo, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -139,7 +139,7 @@ const SideNavigation = memo(function SideNavigation({
 	onCloseDrawer,
 }: SideNavigationProps) {
 	const workspace = useWorkspace();
-	const showReleases = useProjectReleases();
+	const standaloneLiveBoard = useStandaloneLiveBoard();
 	const inWorkspace = workspace !== null;
 	const selectedProject = workspace?.projects.find(project => project.id === workspace.selectedId);
 	const { canWrite, sections } = useBrowserAccess();
@@ -209,9 +209,11 @@ const SideNavigation = memo(function SideNavigation({
 	const pageLinks: Array<{ path: string; label: string; Icon: ComponentType; visible: boolean; end?: boolean; count?: ReactNode }> = [
 		{ path: APP_PAGES.overview.path, label: t(APP_PAGES.overview.labelKey), Icon: Icons.Overview, visible: canWrite && sections.tasks, end: true, count: overviewCount },
 		{ path: tasksPath, label: t(APP_PAGES.tasks.labelKey), Icon: Icons.Tasks, visible: sections.tasks, count: countBadge(taskCount, t('nav.nounTask')) },
+		{ path: '/tracker', label: t('tracker.title'), Icon: Icons.Tasks, visible: standaloneLiveBoard },
+		{ path: '/users', label: t('boardMetadata.users'), Icon: Icons.Tasks, visible: standaloneLiveBoard },
 		{ path: APP_PAGES.architecture.path, label: t(APP_PAGES.architecture.labelKey), Icon: Icons.Architecture, visible: showArchitecture },
 		...(isCollapsed && !inWorkspace ? [draftLink, milestoneLink] : [milestoneLink, draftLink]),
-		{ path: APP_PAGES.releases.path, label: APP_PAGES.releases.label, Icon: Icons.Release, visible: showReleases },
+		{ path: APP_PAGES.releases.path, label: t(APP_PAGES.releases.labelKey), Icon: Icons.Release, visible: standaloneLiveBoard },
 		{ path: APP_PAGES.documents.path, label: t(APP_PAGES.documents.labelKey), Icon: Icons.DocumentPage, visible: sections.docs, count: countBadge(docs.length, t('nav.nounDocument')) },
 		{ path: APP_PAGES.decisions.path, label: t(APP_PAGES.decisions.labelKey), Icon: Icons.Decision, visible: sections.decisions, count: countBadge(decisions.length, t('nav.nounDecision')) },
 		{ path: APP_PAGES.statistics.path, label: t(APP_PAGES.statistics.labelKey), Icon: Icons.Statistics, visible: sections.tasks },

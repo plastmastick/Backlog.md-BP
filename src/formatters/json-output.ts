@@ -24,6 +24,8 @@ import { sortByTaskId } from "../utils/task-sorting.ts";
 type CompactTaskJson = {
 	id: string;
 	title: string;
+	projectKey?: string;
+	workOptions?: Task["workOptions"];
 	status: string;
 	/** True for a task in the archive, which is read-only; false for a task on the board. */
 	archived: boolean;
@@ -95,6 +97,8 @@ type TaskDetailsJson = TaskSummaryJson & {
 	comments: Array<TaskEntryJson & { index: number }>;
 	questions: Array<TaskEntryJson & { index: number; answer: TaskEntryJson | null; decisionId?: string }>;
 	finalSummary: string | null;
+	statusHistory?: Task["statusHistory"];
+	activityHistory?: Task["activityHistory"];
 };
 
 type DocumentSummaryJson =
@@ -160,6 +164,8 @@ function toCompactTaskJson(task: Task): CompactTaskJson {
 	return {
 		id: task.id,
 		title: task.title,
+		...(task.projectKey !== undefined && { projectKey: task.projectKey }),
+		...(task.workOptions?.length && { workOptions: task.workOptions }),
 		status: task.status,
 		archived: task.source === "archived",
 		type: nullable(task.type),
@@ -233,6 +239,8 @@ function toTaskDetailsJson(task: TaskDetail, projectRoot: string): TaskDetailsJs
 			...(task.questionDecisionLinks?.[question.index] && { decisionId: task.questionDecisionLinks[question.index] }),
 		})),
 		finalSummary: nullable(task.finalSummary),
+		...(task.statusHistory?.length && { statusHistory: task.statusHistory }),
+		...(task.activityHistory?.length && { activityHistory: task.activityHistory }),
 	};
 }
 

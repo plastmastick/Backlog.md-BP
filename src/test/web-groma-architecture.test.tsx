@@ -85,6 +85,25 @@ function renderWithProviders(ui: ReactNode, initialTheme: "light" | "dark" = "da
 }
 
 describe("Architecture navigation and Groma onboarding states", () => {
+	it("localizes the Russian loading shell and iframe name without making a write request", async () => {
+		localStorage.setItem("backlog-locale", "ru");
+		const requests: Array<string | undefined> = [];
+		let finish: (value: Response) => void = () => {};
+		const status = new Promise<Response>((resolve) => { finish = resolve; });
+		globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+			requests.push(init?.method);
+			return status;
+		}) as unknown as typeof fetch;
+		await renderWithProviders(<ArchitecturePage />, "light");
+		expect(document.body.textContent).toContain("Проверяем состояние Groma");
+		expect(document.querySelector("iframe")).toBeNull();
+		await act(async () => finish(Response.json({ cliInstalled: true, architectureInitialized: true, running: true })));
+		expect(document.querySelector("iframe")?.title).toBe("Карта архитектуры");
+		expect(document.querySelector("iframe")?.getAttribute("src")).toBe("/plugins/groma/?embed=backlog&theme=backlog-light");
+		expect(requests).toHaveLength(1);
+		expect(requests[0] ?? "GET").toBe("GET");
+	});
+
 	it("always shows Architecture in SideNavigation on live sessions", async () => {
 		globalThis.fetch = (async () => new Response(JSON.stringify({ version: "2.0.0" }))) as unknown as typeof fetch;
 		await renderWithProviders(<SideNavigation hasArchitecture={false} />);

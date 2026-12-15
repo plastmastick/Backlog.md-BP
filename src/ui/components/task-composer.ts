@@ -1,6 +1,6 @@
 import { box, textarea, textbox } from "neo-neo-bblessed";
 import { DEFAULT_STATUSES } from "../../constants/index.ts";
-import type { Task, TaskCreateInput } from "../../types/index.ts";
+import type { BoardProject, Task, TaskCreateInput } from "../../types/index.ts";
 import { normalizeDueDate } from "../../utils/due-date.ts";
 import { getPriorityOptions } from "../../utils/priority-config.ts";
 import { getTaskTypeValues } from "../../utils/task-type-config.ts";
@@ -321,7 +321,7 @@ export class TaskComposerController {
 		this.values = createTaskComposerValues(statuses, initialStatus);
 	}
 
-	async create(persist: (input: TaskCreateInput) => Promise<Task>): Promise<Task | null> {
+	async create(persist: (input: TaskCreateInput) => Promise<Task | null>): Promise<Task | null> {
 		if (this.submitting) return null;
 		this.error = "";
 		let input: TaskCreateInput;
@@ -355,8 +355,18 @@ export type TaskComposerOptions = {
 	title?: string;
 	types?: readonly string[];
 	priorities?: readonly string[];
+	loadBoardProjects?: () => Promise<readonly BoardProject[] | undefined>;
 	persist: (input: TaskCreateInput) => Promise<Task>;
 };
+
+export function chooseBoardProject(screen: ScreenInterface, projects: readonly BoardProject[], selectedValue = "") {
+	return openSingleSelectFilterPopup({
+		screen,
+		title: "Choose a board project",
+		choices: projects.map(({ key, name, code }) => ({ label: `${name} (${code})`, value: key })),
+		selectedValue,
+	});
+}
 
 export async function openTaskComposer(options: TaskComposerOptions): Promise<Task | null> {
 	return new Promise<Task | null>((resolve) => {
@@ -364,6 +374,7 @@ export async function openTaskComposer(options: TaskComposerOptions): Promise<Ta
 		const controller = new TaskComposerController(options.statuses, options.initialStatus);
 		let settled = false;
 		let pickerOpen = false;
+		let selectedProject = "";
 		let activeField: TaskComposerField = "title";
 		let cancel: () => void = () => {};
 		let layout = getTaskComposerLayout(options.screen.width, options.screen.height, options);
@@ -694,7 +705,24 @@ export async function openTaskComposer(options: TaskComposerOptions): Promise<Ta
 			syncInputs();
 			errorBox.setContent(" Creating task...");
 			options.screen.render();
-			const task = await controller.create(options.persist);
+			const task = await controller.create(async (input) => {
+				if (input.status?.toLowerCase() !== "draft" && !input.parentTaskId) {
+					const projects = await options.loadBoardProjects?.();
+					if (projects?.length) {
+						pickerOpen = true;
+						try {
+							const key = await chooseBoardProject(options.screen, projects, selectedProject);
+							if (key === null) return null;
+							selectedProject = key;
+							input.projectKey = key;
+						} finally {
+							pickerOpen = false;
+							applyLayout();
+						}
+					}
+				}
+				return await options.persist(input);
+			});
 			if (task) {
 				finish(task);
 				return;

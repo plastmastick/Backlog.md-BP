@@ -4,9 +4,11 @@ import type { Task } from "../../types";
 import { sortTasks } from "../../utils/task-sorting.ts";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardProjects } from "../contexts/ProjectContext";
 import { readMovedFailureState } from "../lib/api";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { taskLinkLabel } from "../lib/task-links.ts";
+import BoardProjectSelect from "./BoardProjectSelect";
 import { NewButton, PageHeader } from "./PageHeader";
 import PriorityBars from "./PriorityBars";
 import { RecordFilterTabs } from "./RecordPage";
@@ -77,13 +79,14 @@ export default function DraftsList({ onNewDraft, statuses, priorities, dateForma
 		(neighbor ? primaryButtons.current.get(neighbor.id) : newDraftButton.current)?.focus();
 	};
 
-	const promoteDraft = async (draft: Task) => {
+	const promoteDraft = async (draft: Task, projectKey?: string) => {
 		if (mutationInFlight.current) return;
 		mutationInFlight.current = true;
 		setIsMutating(true);
 		setMutationError(null);
 		try {
-			await apiClient.promoteDraft(draft.id);
+			if (projectKey === undefined) await apiClient.promoteDraft(draft.id);
+			else await apiClient.promoteDraft(draft.id, projectKey);
 			await loadDrafts();
 			focusNeighborAfterRemoval(draft.id);
 		} catch (error) {
@@ -248,7 +251,7 @@ interface DraftRowProps {
 	isMutating: boolean;
 	primaryButtonRef: (button: HTMLButtonElement | null) => void;
 	onOpen: (draft: Task) => void;
-	onPromote: (draft: Task) => void;
+	onPromote: (draft: Task, projectKey?: string) => void;
 	onRestore: (draft: Task) => void;
 	onDelete: (draft: Task) => void;
 }
@@ -274,7 +277,7 @@ function DraftRow({
 		<li className="border-t border-line-soft first:border-t-0">
 			<div
 				onClick={(event) => {
-					if (isTaskOpeningClick(event)) onOpen(draft);
+					if (!(event.target as Element).closest("select") && isTaskOpeningClick(event)) onOpen(draft);
 				}}
 				className={`grid cursor-pointer items-start gap-x-2.5 gap-y-1 panel-gutter transition-colors duration-200 hover:bg-hover ${ROW_PADDING} ${ROW_LAYOUTS.topLevel.grid}`}
 			>
@@ -340,6 +343,10 @@ function DraftRowDetails({
 	| "onDelete"
 >) {
 	const { t } = useI18n();
+	const projects = useBoardProjects();
+	const [projectKey, setProjectKey] = useState("");
+	const needsProject = projects.length > 0 && !draft.projectKey && !draft.parentTaskId;
+	const canPromote = !isMutating && (!needsProject || projects.some(({ key }) => key === projectKey));
 	const [firstAssignee, ...otherAssignees] = draft.assignee;
 	return (
 		<div
@@ -359,14 +366,17 @@ function DraftRowDetails({
 				<TaskLastChange task={draft} dateFormat={dateFormat} />
 			</span>
 			<div className="ml-auto flex shrink-0 items-center gap-1">
+				{capabilities.canPromote && needsProject && (
+					<BoardProjectSelect projects={projects} value={projectKey} onChange={setProjectKey} required />
+				)}
 				{capabilities.canPromote && (
 					<button
 						ref={primaryButtonRef}
 						type="button"
-						aria-disabled={isMutating || undefined}
+						aria-disabled={!canPromote || undefined}
 						onClick={(event) => {
 							event.stopPropagation();
-							onPromote(draft);
+							if (canPromote) onPromote(draft, needsProject ? projectKey : undefined);
 						}}
 						className={ROW_ACTION_BUTTON}
 					>

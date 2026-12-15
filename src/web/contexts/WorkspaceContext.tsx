@@ -20,11 +20,13 @@ interface WorkspaceState {
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
 export const useWorkspace = () => useContext(WorkspaceContext);
 
-export function useProjectReleases() {
+export function useStandaloneLiveBoard() {
 	const workspace = useWorkspace();
 	const { canWrite, projectId, workspaceRecords } = useBrowserAccess();
 	return canWrite && !workspace && !projectId && !workspaceRecords;
 }
+
+export const useProjectReleases = useStandaloneLiveBoard;
 
 export function useLiveProject() {
 	const workspace = useWorkspace();

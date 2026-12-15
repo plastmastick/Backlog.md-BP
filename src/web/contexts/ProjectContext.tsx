@@ -1,6 +1,8 @@
 import { createContext, type ReactNode, useContext, useMemo } from "react";
-import { type BacklogConfig, EntityType } from "../../types";
+import { isDraftTaskRecord } from "../../core/task-lifecycle";
+import { type BacklogConfig, type BoardProject, EntityType, type Task } from "../../types";
 import { getPrefixForType } from "../../utils/prefix-config";
+import { isNumericTaskId } from "../../utils/task-id";
 import { projectPageBase } from "../lib/workspace";
 import { useBrowserAccess } from "./BrowserAccessContext";
 import { useOverviewTaskProject, useWorkspace } from "./WorkspaceContext";
@@ -17,16 +19,55 @@ export interface PageProject {
 }
 
 /** The name and task prefix a project's configuration gives, or "loading" until the configuration has loaded. */
-type ConfiguredProject = { name: string; taskPrefix: string } | "loading";
+type ConfiguredProject = { name: string; taskPrefix: string; boardProjects?: BoardProject[]; typeConfig: Pick<BacklogConfig, "types" | "taskTypeColors"> } | "loading";
 const ConfiguredProjectContext = createContext<ConfiguredProject | null>(null);
+const BoardCopyContext = createContext<string | null>(null);
+const EMPTY_BOARD_PROJECTS: readonly BoardProject[] = [];
 
 /** The pages of a project (AppContent) share the name and the task prefix of the configuration they loaded. */
-export function ProjectProvider({ config, children }: { config: BacklogConfig | null; children: ReactNode }) {
+export function ProjectProvider({ config, children, boardCopyKey = null }: {
+	config: BacklogConfig | null;
+	children: ReactNode;
+	boardCopyKey?: string | null;
+}) {
 	const configured = useMemo<ConfiguredProject>(
-		() => (config ? { name: config.projectName, taskPrefix: getPrefixForType(EntityType.Task, config) } : "loading"),
+		() => (config ? {
+			name: config.projectName,
+			taskPrefix: getPrefixForType(EntityType.Task, config),
+			boardProjects: config.boardProjects,
+			typeConfig: { types: config.types, taskTypeColors: config.taskTypeColors },
+		} : "loading"),
 		[config],
 	);
-	return <ConfiguredProjectContext.Provider value={configured}>{children}</ConfiguredProjectContext.Provider>;
+	return (
+		<ConfiguredProjectContext.Provider value={configured}>
+			<BoardCopyContext.Provider value={boardCopyKey}>{children}</BoardCopyContext.Provider>
+		</ConfiguredProjectContext.Provider>
+	);
+}
+
+export function useTaskTypeConfig() {
+	const configured = useContext(ConfiguredProjectContext);
+	return configured === "loading" ? undefined : configured?.typeConfig;
+}
+
+export function useBoardCopyKey(): string | null {
+	return useContext(BoardCopyContext);
+}
+
+export function useBoardProjects(): readonly BoardProject[] {
+	const configured = useContext(ConfiguredProjectContext);
+	const { canWrite } = useBrowserAccess();
+	return canWrite && configured && configured !== "loading"
+		? (configured.boardProjects ?? EMPTY_BOARD_PROJECTS)
+		: EMPTY_BOARD_PROJECTS;
+}
+
+export function useBoardTaskLabel(task: Pick<Task, "id" | "filePath" | "projectKey">, isDraft?: boolean): string {
+	const projects = useBoardProjects();
+	const code = projects.find(({ key }) => key === task.projectKey)?.code;
+	if (!code || isDraftTaskRecord(task, isDraft) || !isNumericTaskId(task.id)) return task.id;
+	return `${code}-${task.id.replace(/^[a-zA-Z]+-/, "")}`;
 }
 
 /**

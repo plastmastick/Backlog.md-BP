@@ -58,13 +58,15 @@ describe("persisted stage history", () => {
 		expect(moved.failures).toEqual([]);
 		for (const task of moved.movedTasks) expect(task.statusHistory).toEqual([INITIAL, IN_PROGRESS]);
 
-		const caseOnly = { ...first, status: "in progress", ordinal: 30 };
+		const latest = await core.filesystem.loadTask(first.id);
+		if (!latest) throw new Error("Missing moved task");
+		const caseOnly = { ...latest, status: "in progress", ordinal: 30 };
 		await core.updateTasksBulk([caseOnly], undefined, false);
 		expect(caseOnly.statusHistory).toEqual([INITIAL, IN_PROGRESS]);
 		expect(await core.filesystem.loadTask(first.id)).toMatchObject({ ordinal: 30, status: "in progress" });
 
 		setSystemTime(new Date("2025-02-01T10:30:00.000Z"));
-		await core.updateTasksBulk([{ ...first, status: "Done" }], undefined, false);
+		await core.updateTasksBulk([{ ...caseOnly, status: "Done" }], undefined, false);
 		const completedHistory = [INITIAL, IN_PROGRESS, { status: "Done", enteredAt: ENTRY_TIME }];
 		const completed = await core.filesystem.loadTask(first.id);
 		if (!completed?.filePath) throw new Error("Completed task was not saved");
@@ -83,7 +85,13 @@ describe("persisted stage history", () => {
 			if (!filePath) throw new Error("Original task was not saved");
 			const original = await Bun.file(filePath).text();
 			const originalFiles = await fsPromises.readdir(core.filesystem.tasksDir);
-			const edit = { ...task, filePath, status: "In Progress", title: renameTask ? "Renamed card" : task.title };
+			const edit = {
+				...task,
+				filePath,
+				status: "In Progress",
+				taskAnalyst: "@sample-analyst",
+				title: renameTask ? "Renamed card" : task.title,
+			};
 			const destination = await core.filesystem.getTaskWritePath(edit);
 			const realRename = fsPromises.rename;
 			const renameSpy = spyOn(fsPromises, "rename").mockImplementation(async (source, target) => {
@@ -93,6 +101,9 @@ describe("persisted stage history", () => {
 						id: task.id,
 						status: "In Progress",
 						statusHistory: [INITIAL, IN_PROGRESS],
+						activityHistory: [
+							{ kind: "assignment", at: ENTRY_TIME, field: "taskAnalyst", from: [], to: ["@sample-analyst"] },
+						],
 					});
 					throw new Error("Replacement failed");
 				}
@@ -106,9 +117,61 @@ describe("persisted stage history", () => {
 				renameSpy.mockRestore();
 			}
 			expect(await Bun.file(filePath).text()).toBe(original);
+			const persisted = parseTask(await Bun.file(filePath).text());
+			expect(persisted.statusHistory).toEqual([INITIAL]);
+			expect(persisted.taskAnalyst).toBeUndefined();
+			expect(persisted.activityHistory).toBeUndefined();
 			expect(await fsPromises.readdir(core.filesystem.tasksDir)).toEqual(originalFiles);
 		},
 	);
+
+	it("applies an explicit move and lane clear against the actual task under the bulk lock", async () => {
+		const { task } = await core.createTaskFromInput({ title: "Sample" }, false);
+		let intervened = false;
+		const original = core.filesystem.withTaskLocks.bind(core.filesystem);
+		const spy = spyOn(core.filesystem, "withTaskLocks").mockImplementation(async (targets, callback) => {
+			if (!intervened) {
+				intervened = true;
+				await core.updateTaskFromInput(
+					task.id,
+					{
+						status: "In Progress",
+						milestone: "Sample milestone",
+						taskAnalyst: "@sample-analyst",
+						description: "New body",
+					},
+					false,
+				);
+				setSystemTime(new Date("2025-02-01T12:00:00.000Z"));
+			}
+			return await original(targets, callback);
+		});
+		try {
+			setSystemTime(new Date(ENTRY_TIME));
+			const result = await core.moveTasksToStatus({
+				taskIds: [task.id],
+				targetStatus: "To Do",
+				targetMilestone: null,
+				autoCommit: false,
+			});
+			expect(result.failures).toEqual([]);
+			expect(result.changedTasks).toHaveLength(1);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(intervened).toBe(true);
+		const actual = await core.filesystem.loadTask(task.id);
+		expect(actual?.milestone).toBeUndefined();
+		expect(actual).toMatchObject({
+			status: "To Do",
+			statusHistory: [INITIAL, IN_PROGRESS, { status: "To Do", enteredAt: "2025-02-01T12:00:00.000Z" }],
+			description: "New body",
+			taskAnalyst: "@sample-analyst",
+			activityHistory: [{ kind: "assignment", field: "taskAnalyst", from: [], to: ["@sample-analyst"] }],
+		});
+		await expect(core.updateTasksBulk([{ ...task, status: "Done" }], undefined, false)).rejects.toThrow();
+		expect((await core.filesystem.loadTask(task.id))?.status).toBe("To Do");
+	});
 
 	it("refuses an occupied title destination without saving the status transition", async () => {
 		const { task, filePath } = await core.createTaskFromInput({ title: "Original card" }, false);

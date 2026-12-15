@@ -2,6 +2,7 @@ import PropertySelect from "./PropertySelect";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   isWorkingCopyTask,
+  TASK_WORK_OPTIONS,
   type AcceptanceCriterion,
   type LinkedDecisionSummary,
   type Milestone,
@@ -9,6 +10,7 @@ import {
   type TaskComment,
   type TaskDecisionNotice,
   type TaskRoles,
+  type TaskWorkOption,
 } from "../../types";
 import { evaluateTaskGoverningDecisions, normalizeDecisionReferenceInput } from "../../core/record-links";
 import { type TaskDetail, taskDependencyGraph, taskReadiness } from "../../core/task-detail";
@@ -20,7 +22,9 @@ import Modal, { isExpandedCombobox } from "./Modal";
 import { ApiError, type TaskUpdateRequest, NetworkError, readDemotionFailureCause, readMovedFailureState } from "../lib/api";
 import { useTheme } from "../contexts/ThemeContext";
 import { type TranslateFn, type TranslatePluralFn, useI18n } from "../contexts/I18nContext";
+import type { TranslationKey } from "../i18n";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
+import { useBoardProjects, useBoardTaskLabel } from "../contexts/ProjectContext";
 import { useRecordLinkIndices } from "../contexts/TaskIdIndexContext";
 import { useLiveProject } from "../contexts/WorkspaceContext";
 import AcceptanceCriteriaEditor from "./AcceptanceCriteriaEditor";
@@ -35,6 +39,7 @@ import ChipInput, { SuggestionInput } from "./ChipInput";
 import DependencyInput from "./DependencyInput";
 import { DependencyGraphSection } from "./DependencyGraphSection";
 import PriorityBars from "./PriorityBars";
+import BoardProjectSelect from "./BoardProjectSelect";
 import StatusMark from "./StatusMark";
 import StoredDate from "./StoredDate";
 import TaskBranch from "./TaskBranch";
@@ -42,6 +47,7 @@ import TaskQuestions from "./TaskQuestions";
 import TaskFileList from "./TaskFileList";
 import TaskFileViewer from "./TaskFileViewer";
 import TaskLink, { useOpenTask } from "./TaskLink";
+import { TaskTypeBadge } from "./TaskTags";
 import TaskPageLayout, { PRIMARY_BUTTON, QUIET_CONTROL, SECONDARY_BUTTON, TaskColumns, TaskPanel, TaskSection } from "./TaskPageLayout";
 import { TaskStageDurations } from "./TaskStageDurations";
 import { DEFAULT_STATUSES } from "../../constants/index.ts";
@@ -51,7 +57,7 @@ import { buildTaskIdIndex, resolveTaskReference } from "../utils/task-id-links";
 import { resolveMilestoneId, resolveMilestoneLabel as formatMilestoneLabel } from "../utils/milestones";
 import { summarizeSubtaskProgress } from "../../utils/task-subtasks.ts";
 import { createUnfilteredNesting, useSubtaskLevels } from "../lib/task-nesting.ts";
-import { type TaskPresentation, taskTextTarget, viewedFileOf } from "../lib/task-links.ts";
+import { TASK_HISTORY_FRAGMENT, type TaskPresentation, taskTextTarget, viewedFileOf } from "../lib/task-links.ts";
 import { useAddressBarLocation } from "../contexts/AddressBarLocationContext.tsx";
 import { Link, useNavigate } from "react-router-dom";
 import { createRecordUrlPath } from "../utils/urlHelpers";
@@ -245,6 +251,8 @@ export default function TaskDetails({
 }: Props) {
   const { theme } = useTheme();
   const { t, tPlural } = useI18n();
+  const demotionTranslate = useRef(t);
+  useEffect(() => { demotionTranslate.current = t; }, [t]);
   const { apiClient, canWrite } = useBrowserAccess();
   const liveProject = useLiveProject();
   const recordLinkIndices = useRecordLinkIndices();
@@ -259,6 +267,11 @@ export default function TaskDetails({
   // Promoting a draft replaces it with a new task ID, which the Drafts page does through its own
   // Promote action, so the page shows the draft status without turning the field into a second one.
   const isOpenDraft = task ? isDraftTaskRecord(task, isDraftMode) : Boolean(isDraftMode);
+  const boardProjects = useBoardProjects();
+  const [projectKey, setProjectKey] = useState("");
+  const [createWorkOptions, setCreateWorkOptions] = useState<TaskWorkOption[]>([]);
+  const workOptions = isCreateMode ? createWorkOptions : task?.workOptions ?? [];
+  const taskIdLabel = useBoardTaskLabel(task ?? { id: "" }, isOpenDraft);
   const recordIdentity = [task?.id, task?.source, task?.branch, isOpenDraft ? "draft" : "task"].join("\0");
   const recordIdentityRef = useRef(recordIdentity);
   recordIdentityRef.current = recordIdentity;
@@ -285,6 +298,17 @@ export default function TaskDetails({
   const addressBarLocation = useAddressBarLocation();
   const navigate = useNavigate();
   const questionSection = useRef<HTMLDivElement>(null);
+  const historySection = useRef<HTMLDetailsElement>(null);
+  const openHistory = () => {
+    const section = historySection.current;
+    if (!section) return;
+    section.open = true;
+    section.querySelector("summary")?.focus({ preventScroll: true });
+    section.scrollIntoView?.({ block: "nearest" });
+  };
+  useEffect(() => {
+    if (addressBarLocation.hash === TASK_HISTORY_FRAGMENT) openHistory();
+  }, [addressBarLocation.hash, task?.id, mode]);
   const questionHash = /^#q[1-9]\d*$/.test(addressBarLocation.hash) ? addressBarLocation.hash : "";
   const fromFeedback = new URLSearchParams(addressBarLocation.search).get("needsFeedback") === "true";
   useEffect(() => {
@@ -309,6 +333,7 @@ export default function TaskDetails({
   const updateQueueRef = useRef<Promise<void>>(Promise.resolve());
   const saveInFlightRef = useRef(false);
   const [newVersionAvailable, setNewVersionAvailable] = useState(false);
+  const [workOptionsConflict, setWorkOptionsConflict] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingUpdates, setPendingUpdates] = useState({ identity: recordIdentity, count: 0 });
   const pendingOwner = `${recordIdentity}\0${editSessionRef.current}`;
@@ -318,7 +343,9 @@ export default function TaskDetails({
   const [demoting, setDemoting] = useState(false);
   const [lifecycleMutating, setLifecycleMutating] = useState(false);
   const saveBlocked = isReadOnly || demoting || lifecycleMutating || newVersionAvailable || refreshing || hasPendingUpdates;
-  const [error, setErrorState] = useState<{ message: string; field?: TaskRoleField } | null>(null);
+  const [error, setErrorState] = useState<({ message: string } | { key: TranslationKey }) & { field?: TaskRoleField } | null>(null);
+  const errorMessage = error && ("key" in error ? t(error.key) : error.message);
+  const [commitWarning, setCommitWarning] = useState<{ identity: string; message: string }>();
   const errorId = useId();
   const setError = useCallback((message: string | null, field?: TaskRoleField) => {
     setErrorState(message === null ? null : { message, field });
@@ -452,6 +479,7 @@ export default function TaskDetails({
     formBaselineRef.current = next;
     formRevisionRef.current = revision;
     setNewVersionAvailable(false);
+    setWorkOptionsConflict(false);
     setError(null);
   }, [setError]);
 
@@ -474,6 +502,8 @@ export default function TaskDetails({
           defaultDefinitionOfDone, createModeAssignee,
         });
         onTaskUpdated?.(updated);
+        const warning = [updated.lockWarning, updated.commitWarning].filter(Boolean).join(" ");
+        setCommitWarning(warning ? { identity, message: warning } : undefined);
       }
       return updated;
     });
@@ -481,7 +511,10 @@ export default function TaskDetails({
     try {
       return await result;
     } catch (error) {
-      if (recordIdentityRef.current === identity && editSessionRef.current === session && isTaskChangedError(error)) setNewVersionAvailable(true);
+      if (recordIdentityRef.current === identity && editSessionRef.current === session && isTaskChangedError(error)) {
+        setNewVersionAvailable(true);
+        if (updates.workOptions !== undefined) setWorkOptionsConflict(true);
+      }
       throw error;
     } finally {
       setPendingUpdates(current => current.identity === owner ? { identity: owner, count: current.count - 1 } : current);
@@ -688,6 +721,8 @@ export default function TaskDetails({
   const hasCreateModeEntries =
     isCreateMode &&
     (title.trim() !== "" ||
+      projectKey !== "" ||
+      createWorkOptions.length > 0 ||
       taskType.trim() !== "" ||
       priority.trim() !== "" ||
       milestone.trim() !== "" ||
@@ -747,7 +782,9 @@ export default function TaskDetails({
 
   const handleCancelEdit = () => {
     if (demoting) return;
-    if (isDirty) {
+    if (isCreateMode) {
+      if (!mayLeaveEdits()) return;
+    } else if (isDirty) {
       const confirmDiscard = window.confirm(t("taskDetails.discardUnsaved"));
       if (!confirmDiscard) return;
     }
@@ -871,6 +908,7 @@ export default function TaskDetails({
 
   const handleRefreshTask = async () => {
     if (!task || refreshing) return;
+    const refreshMode = mode;
     const identity = recordIdentityRef.current;
     const session = editSessionRef.current;
     const isCurrent = () => recordIdentityRef.current === identity && editSessionRef.current === session;
@@ -892,8 +930,9 @@ export default function TaskDetails({
       resetForm(next, latest.revision);
       setCommentBody("");
       setCommentAuthor("");
-      modeRef.current = "edit";
-      setMode("edit");
+      modeRef.current = refreshMode;
+      setMode(refreshMode);
+      if (refreshMode === "preview") onTaskUpdated?.(latest);
       if (onSaved) await onSaved();
     } catch (err) {
       if (isCurrent()) setError(err instanceof Error ? err.message : String(err));
@@ -932,6 +971,10 @@ export default function TaskDetails({
       const jiraUpdate = hasJiraChanges ? normalizeJiraSnapshotUpdate(
         !jira.jiraKey.trim() && !jira.jiraTitle.trim() ? { jiraKey: null, jiraTitle: null } : jira,
       ) : undefined;
+      if (isCreateMode && boardProjects.length > 0 && !isDraftMode && status.trim().toLowerCase() !== "draft" && !projectKey) {
+        setError(t("boardProject.required"));
+        return;
+      }
       const taskData: TaskUpdatePayload = {
         title: title.trim(),
         description,
@@ -939,7 +982,8 @@ export default function TaskDetails({
         implementationNotes: notes,
         finalSummary,
         acceptanceCriteriaItems: criteria,
-        status,
+        // A numbered record can already have status Draft without being stored as a draft.
+        status: task && !isOpenDraft && task.status === status && status.trim().toLowerCase() === "draft" ? undefined : status,
         // Create starts with the configured defaultAssignee in the field, so what the field
         // holds is what the user meant: empty is an explicit "unassigned". Only a project
         // without a default has nothing to remove, so there a blank field still omits the
@@ -954,12 +998,10 @@ export default function TaskDetails({
         dueDate: dueDate.trim().length > 0 ? dueDate.trim() : isCreateMode ? undefined : null,
       };
 
-      // Like type, project is only sent from the create form. On edit the sidebar select
-      // persists immediately through handleInlineMetaUpdate, so including it here would
-      // re-send a value the form never showed -- clearing a stale project when none are
-      // configured, or failing the whole save when the stored value is no longer valid.
       if (isCreateMode) {
         taskData.type = taskType;
+        if (projectKey) taskData.projectKey = projectKey;
+        if (createWorkOptions.length) taskData.workOptions = createWorkOptions;
         if (decisions.length > 0) taskData.decisions = decisions;
         if (references.length > 0) taskData.references = references;
         if (modifiedFiles.length > 0) taskData.modifiedFiles = modifiedFiles;
@@ -988,7 +1030,7 @@ export default function TaskDetails({
     } catch (err) {
       if (!isCurrent()) return;
       if (isUuidMode && err instanceof NetworkError) {
-        setError("Ответ о сохранении не получен. Перед повтором проверьте, появилась ли карточка в backlog/task-uuid/.");
+        setError(t("taskDetails.uuidResponseLost"));
         return;
       }
       if (isTaskChangedError(err)) {
@@ -996,7 +1038,7 @@ export default function TaskDetails({
         return;
       }
       // Extract and display the error message from API response
-      let errorMessage = 'Failed to save task';
+      let errorMessage = t("taskDetails.saveFailed");
 
       if (err instanceof Error) {
         errorMessage = err.message;
@@ -1079,6 +1121,7 @@ export default function TaskDetails({
         await persistTaskUpdates(updates);
         if (onSaved) await onSaved();
       } catch (err) {
+        if (updates.workOptions !== undefined && isTaskChangedError(err)) return;
         console.error("Failed to update task metadata", err);
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -1139,10 +1182,10 @@ export default function TaskDetails({
     } catch (error) {
       if (!isCurrent()) return;
       const message = isTaskChangedError(error)
-        ? "Задача изменилась. Откройте карточку заново и проверьте назначение перед повтором."
+        ? t("taskDetails.roleChanged")
         : error instanceof NetworkError
-          ? "Ответ о сохранении не получен. Перед повтором откройте карточку заново и проверьте назначение."
-          : error instanceof Error ? error.message : "Не удалось сохранить роль.";
+          ? t("taskDetails.roleResponseLost")
+          : error instanceof Error ? error.message : t("taskDetails.roleSaveFailed");
       changes.set(field, { error: message });
       return;
     } finally {
@@ -1162,11 +1205,11 @@ export default function TaskDetails({
     if (!body) return;
     const author = commentAuthor.trim();
     if (containsCommentDelimiterLine(body)) {
-      setError("Comment body cannot contain standalone '---' delimiter lines.");
+      setError(t("taskDetails.commentDelimiter"));
       return;
     }
     if (author && containsCommentDelimiterLine(author)) {
-      setError("Comment author cannot contain standalone '---' delimiter lines.");
+      setError(t("taskDetails.authorDelimiter"));
       return;
     }
     setCommentSaving(true);
@@ -1197,7 +1240,7 @@ export default function TaskDetails({
 		activeDemotionRequest.current = request;
 		const isCurrentRequest = () =>
 			activeDemotionRequest.current === request && recordIdentityRef.current === request.identity;
-		const finishWithRefreshWarning = async (message: string) => {
+		const finishWithRefreshWarning = async (key: TranslationKey) => {
 			window.dispatchEvent(new window.Event("drafts-updated"));
 			try {
 				if (onSaved) await onSaved();
@@ -1206,9 +1249,9 @@ export default function TaskDetails({
 			}
 			if (!isCurrentRequest()) return;
 			try {
-				window.alert(message);
+				window.alert(demotionTranslate.current(key));
 			} catch {
-				setError(message);
+				setErrorState({ key });
 			}
 			onClose();
 		};
@@ -1223,7 +1266,7 @@ export default function TaskDetails({
 				if (onSaved) await onSaved();
 			} catch {
 				await finishWithRefreshWarning(
-					"The task was moved to drafts, but refreshing the view failed. Verify the draft before retrying.",
+					"taskDetails.demoteRefreshFailed",
 				);
 				return;
 			}
@@ -1234,20 +1277,20 @@ export default function TaskDetails({
 			const demotionFailureState = readMovedFailureState(err, "demotionState");
 			if (demotionFailureState) {
 				const demotionFailureCause = readDemotionFailureCause(err);
-				const message =
+				const key =
 					demotionFailureState === "moved"
 						? demotionFailureCause === "cleanup"
-							? "The task was moved to drafts, but removing references from dependent tasks failed. Some dependent tasks may still reference it. The view was refreshed; check those tasks before retrying."
+							? "taskDetails.demoteCleanupFailed"
 							: demotionFailureCause === "commit"
-								? "The task was moved to drafts, but recording the Git commit failed. The view was refreshed; verify the draft before retrying."
-								: "The task was moved to drafts, but a later step failed. The view was refreshed; verify the draft and dependent tasks before retrying."
-						: "The demotion encountered a filesystem failure and may have left both task and draft copies. The view was refreshed; inspect them before retrying.";
-				await finishWithRefreshWarning(message);
+								? "taskDetails.demoteCommitFailed"
+								: "taskDetails.demoteLaterFailed"
+						: "taskDetails.demotePartial";
+				await finishWithRefreshWarning(key);
 				return;
 			}
 			if (err instanceof NetworkError) {
 				await finishWithRefreshWarning(
-					"The demotion request may have succeeded, but its response was lost. Check the task and drafts views before retrying.",
+					"taskDetails.demoteResponseLost",
 				);
 				return;
 			}
@@ -1393,7 +1436,7 @@ export default function TaskDetails({
           try {
             await onSaved?.();
           } catch {
-            setError("Your change was saved, but the task list could not be refreshed.");
+            setError(t("taskDetails.savedRefreshFailed"));
           }
         }}
       />
@@ -1407,6 +1450,7 @@ export default function TaskDetails({
       <TaskSection title={t("taskDetails.description")}>
         <MarkdownField
           value={description}
+          label={t("taskDetails.description")}
           onChange={setDescription}
           isEditing={isEditing}
           emptyText={t("taskDetails.noDescription")}
@@ -1419,6 +1463,12 @@ export default function TaskDetails({
 
       {liveProject && mode === "preview" && task && !isOpenDraft && isWorkingCopyTask(task) && !task.branch && (
         <TaskStageDurations task={task} />
+      )}
+      {mode === "preview" && task && !isOpenDraft && (
+        <details ref={historySection} id="history" className="min-w-0 rounded-control border border-line p-3">
+          <summary className="cursor-pointer font-semibold text-ink focus-ring">{t("taskHistory.title")}</summary>
+          <TaskActivity task={task} />
+        </details>
       )}
 
       {subtaskProgress && task && (
@@ -1527,6 +1577,7 @@ export default function TaskDetails({
         <TaskSection title={t("taskDetails.implementationPlan")}>
           <MarkdownField
             value={plan}
+            label={t("taskDetails.implementationPlan")}
             onChange={setPlan}
             isEditing={isEditing}
             emptyText={t("taskDetails.noPlan")}
@@ -1540,6 +1591,7 @@ export default function TaskDetails({
         <TaskSection title={t("taskDetails.implementationNotes")}>
           <MarkdownField
             value={notes}
+            label={t("taskDetails.implementationNotes")}
             onChange={setNotes}
             isEditing={isEditing}
             emptyText={t("taskDetails.noNotes")}
@@ -1631,6 +1683,7 @@ export default function TaskDetails({
         <TaskSection title={t("taskDetails.finalSummary")}>
           <MarkdownField
             value={finalSummary}
+            label={t("taskDetails.finalSummary")}
             onChange={setFinalSummary}
             isEditing={isEditing}
             emptyText=""
@@ -1673,10 +1726,10 @@ export default function TaskDetails({
           describedBy={typeUpdateError ? "task-type-update-error" : undefined}
           invalid={Boolean(typeUpdateError)}
         >
-          {typeSelectionValue ? <span className={TYPE_CHIP}>{typeSelectionValue}</span> : <PropertyText value="" />}
+          {typeSelectionValue ? <TaskTypeBadge type={typeSelectionValue} className={TYPE_CHIP} /> : <PropertyText value="" />}
         </PropertySelect>
       ) : typeSelectionValue ? (
-        <span className={TYPE_CHIP}>{typeSelectionValue}</span>
+        <TaskTypeBadge type={typeSelectionValue} className={TYPE_CHIP} />
       ) : (
         <PropertyText value="" />
       )}
@@ -1754,8 +1807,8 @@ export default function TaskDetails({
   const editJira = mode === "edit" && !isReadOnly;
   const savedJira = readJiraSnapshot(jira);
   const jiraRows = showJiraFields && (editJira || savedJira) && ([
-    ["jiraKey", "Ключ Jira"],
-    ["jiraTitle", "Название Jira"],
+    ["jiraKey", t("taskDetails.jiraKey")],
+    ["jiraTitle", t("taskDetails.jiraTitle")],
   ] as const).map(([field, label]) => (
     <PropertyRow key={field} label={label}>
       {editJira ? (
@@ -1774,8 +1827,9 @@ export default function TaskDetails({
       ) : <PropertyText value={savedJira?.[field] ?? ""} />}
     </PropertyRow>
   ));
-  const emptyRoleLabel = "Не назначен";
-  const roleRows = TASK_ROLE_FIELDS.map(({ field, label }) => {
+  const emptyRoleLabel = t("tasks.unassigned");
+  const roleRows = TASK_ROLE_FIELDS.map(({ field }) => {
+    const label = t(taskRoleLabels[field]);
     const change = roleChanges.get(field);
     const pending = change !== undefined && "pendingValue" in change;
     const visibleRole = pending ? change.pendingValue : roles[field];
@@ -1814,8 +1868,8 @@ export default function TaskDetails({
                 value={visibleRole ? [visibleRole] : []}
                 suggestions={participantSuggestions}
                 suggestOnFocus
-                placeholder="Имя и Enter"
-                singleValue={{ emptyLabel: emptyRoleLabel, removeLabel: `Очистить роль «${label}»`, errorId: roleErrorId }}
+                 placeholder={t("taskDetails.roleEnterName")}
+                 singleValue={{ emptyLabel: emptyRoleLabel, removeLabel: t("taskDetails.roleClear", { label }), errorId: roleErrorId }}
                 disabled={pending || demoting || newVersionAvailable}
                 onChange={(values) => void handleInlineRoleChange(field, values)}
               />
@@ -1841,6 +1895,46 @@ export default function TaskDetails({
           className="grid grid-cols-[92px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1"
           data-framed-fields={isCreateMode || undefined}
         >
+          {task && task.id !== taskIdLabel && (
+            <PropertyRow label={t("taskDetails.canonicalId")}>
+              <input aria-label={t("taskDetails.canonicalId")} className="property-field w-full font-mono" readOnly
+                value={task.id} onFocus={(event) => event.currentTarget.select()} />
+            </PropertyRow>
+          )}
+          {boardProjects.length > 0 && (
+            <PropertyRow label={t("boardProject.label")}>
+              {isCreateMode ? (
+                <BoardProjectSelect projects={boardProjects} value={projectKey} onChange={setProjectKey}
+                  required={!isDraftMode && status.trim().toLowerCase() !== "draft"} />
+              ) : canChangeProperties && !task?.projectKey && !task?.parentTaskId ? (
+                <BoardProjectSelect projects={boardProjects} value="" onChange={(value) => {
+                  if (value) void handleInlineMetaUpdate({ projectKey: value });
+                }} />
+              ) : (
+                <PropertyText value={boardProjects.find(({ key }) => key === task?.projectKey)?.name ?? task?.projectKey ?? ""} />
+              )}
+            </PropertyRow>
+          )}
+          {(canChangeProperties || workOptions.length > 0) && (
+            <PropertyRow label={t("workOptions.title")}>
+              {canChangeProperties ? (
+                <fieldset aria-label={t("workOptions.title")} disabled={saving || hasPendingUpdates || newVersionAvailable || refreshing} className="space-y-1">
+                  {TASK_WORK_OPTIONS.map((option) => (
+                    <label key={option} className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" className="mt-0.5" checked={workOptions.includes(option)} onChange={(event) => {
+                        const next = event.target.checked ? [...workOptions, option] : workOptions.filter((value) => value !== option);
+                        if (isCreateMode) setCreateWorkOptions(next);
+                        else void handleInlineMetaUpdate({ workOptions: next });
+                      }} />
+                      <span>{t(`workOptions.${option}`)}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              ) : (
+                <PropertyText value={workOptions.map((option) => t(`workOptions.${option}`)).join(", ")} />
+              )}
+            </PropertyRow>
+          )}
           <PropertyRow label={t("common.status")}>
             {canChangeProperties && !isOpenDraft ? (
               <PropertySelect
@@ -2084,18 +2178,23 @@ export default function TaskDetails({
       <Modal
         isOpen
         onClose={closeTask}
-        title={isUuidMode ? "Новая задача с UUID" : isDraftMode ? t("taskDetails.createNewDraft") : t("taskDetails.createNewTask")}
+        title={t(isUuidMode ? "taskDetails.newUuid" : isDraftMode ? "taskDetails.createNewDraft" : "taskDetails.createNewTask")}
         maxWidthClass="max-w-5xl"
         disableEscapeClose
         actions={<div className="flex flex-nowrap items-center justify-end gap-2">{editActions}</div>}
       >
-        {error && <p id={errorId} role="alert" className="mb-3 text-sm text-blocked">{error.message}</p>}
+        {error && <p id={errorId} role="alert" className="mb-3 text-sm text-blocked">{errorMessage}</p>}
         <TaskColumns main={sections} properties={properties} files={fileLists} />
       </Modal>
     );
   }
 
   const moreActions: MenuAction[] = [
+    ...(!isOpenDraft ? [{ label: t("taskHistory.title"), onSelect: () => {
+      if (addressBarLocation.hash === TASK_HISTORY_FRAGMENT) openHistory();
+      else navigate({ pathname: addressBarLocation.pathname, search: addressBarLocation.search, hash: TASK_HISTORY_FRAGMENT },
+        { replace: true, state: addressBarLocation.state });
+    } }] : []),
     ...(canDemote ? [{ label: t("taskDetails.demoteToDraft"), onSelect: () => void handleDemote() }] : []),
     ...(canArchive ? [{ label: t("common.archive"), onSelect: () => void handleArchive() }] : []),
   ];
@@ -2127,7 +2226,8 @@ export default function TaskDetails({
 
   const notices = (
     <>
-      {error && <p id={errorId} role="alert" className="text-sm text-blocked">{error.message}</p>}
+      {error && <p id={errorId} role="alert" className="text-sm text-blocked">{errorMessage}</p>}
+      {commitWarning?.identity === recordIdentityRef.current && <p role="status" className="text-sm text-ink-2">{commitWarning.message}</p>}
       {governingDecisionEvaluation.decisionNotices.map((notice) => {
         const successorId = notice.activeSuccessorId ?? notice.supersededBy;
         const message =
@@ -2156,16 +2256,16 @@ export default function TaskDetails({
         );
       })}
       {demoting && <p role="status" className="text-sm text-ink-2">{t("taskDetails.movingToDrafts")}</p>}
-      {newVersionAvailable && mode === "edit" && (
+      {newVersionAvailable && (mode === "edit" || (mode === "preview" && workOptionsConflict)) && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-control bg-you-bg px-3 py-2.5 text-sm text-you">
-          <span>{t("taskDetails.newerVersion")}</span>
+          <span>{t(mode === "edit" ? "taskDetails.newerVersion" : "workOptions.conflict")}</span>
           <button
             type="button"
             onClick={() => void handleRefreshTask()}
             disabled={refreshing}
             className="rounded-control border border-you px-3 py-1.5 font-medium transition-opacity duration-200 hover:opacity-80 focus-ring disabled:opacity-50"
           >
-            {refreshing ? t("taskDetails.refreshing") : t("taskDetails.refreshAndDiscard")}
+            {refreshing ? t("taskDetails.refreshing") : t(mode === "edit" ? "taskDetails.refreshAndDiscard" : "workOptions.reload")}
           </button>
         </div>
       )}
@@ -2199,7 +2299,8 @@ export default function TaskDetails({
       presentation={presentation}
       onExpand={onExpand}
       taskId={task.id}
-      label={`${task.id}: ${title}`}
+      taskIdLabel={taskIdLabel}
+      label={`${taskIdLabel}: ${title}`}
       onClose={closeTask}
       closeDisabled={demoting}
       actions={pageActions}
@@ -2233,6 +2334,50 @@ export default function TaskDetails({
           : undefined
       }
     />
+  );
+}
+
+const assignmentHistoryLabels = {
+  assignee: "tracker.assignee",
+  taskAuthor: "tracker.author",
+  taskAnalyst: "tracker.analyst",
+  taskDeveloper: "tracker.developer",
+  taskTester: "tracker.tester",
+} as const;
+
+const taskRoleLabels = {
+  taskAuthor: "taskDetails.taskAuthor",
+  taskAnalyst: "tracker.analyst",
+  taskDeveloper: "tracker.developer",
+  taskTester: "tracker.tester",
+} as const;
+
+function TaskActivity({ task }: { task: Task }) {
+  const { t } = useI18n();
+  const statuses = task.statusHistory ?? [];
+  const entries = [
+    ...statuses.map(({ status, enteredAt }, index) => {
+      const previous = statuses[index - 1];
+      return { at: enteredAt, label: t("taskHistory.status"), text: previous ? t("taskHistory.change", { from: previous.status, to: status }) : status };
+    }),
+    ...(task.activityHistory ?? []).map((entry) => entry.kind === "summary"
+      ? { at: entry.at, label: t("taskHistory.summary"), text: entry.text }
+      : { at: entry.at, label: t(assignmentHistoryLabels[entry.field]), text: t("taskHistory.change", {
+        from: entry.from.join(", ") || t("common.none"), to: entry.to.join(", ") || t("common.none"),
+      }) }),
+  ];
+  if (!entries.length) return <p className="mt-2 text-sm text-ink-2">{t("taskHistory.empty")}</p>;
+  // Reverse insertion order first so tied timestamps still have a deterministic newest-first order.
+  entries.reverse().sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return (
+    <ol className="mt-2 divide-y divide-line" aria-label={t("taskHistory.title")}>
+      {entries.map(({ at, label, text }, index) => (
+        <li key={`${at}:${index}`} className="grid gap-1 py-2 text-sm sm:grid-cols-[auto_1fr] sm:gap-x-4">
+          <time dateTime={at} className="font-mono text-xs text-ink-3">{at}</time>
+          <p className="whitespace-pre-wrap wrap-anywhere"><strong>{label}:</strong> {text}</p>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -2329,6 +2474,7 @@ function MarkdownField({
   editorHeight,
   theme,
   placeholder,
+  label,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -2337,11 +2483,12 @@ function MarkdownField({
   editorHeight: number;
   theme: "light" | "dark";
   placeholder?: string;
+  label?: string;
 }) {
   if (!isEditing) {
     return value ? <MarkdownText source={value} theme={theme} /> : <p className="text-sm text-ink-3">{emptyText}</p>;
   }
-  return <MarkdownEditor value={value} onChange={onChange} height={editorHeight} placeholder={placeholder} />;
+  return <MarkdownEditor value={value} onChange={onChange} height={editorHeight} placeholder={placeholder} label={label} />;
 }
 
 function TaskDecisionsPanel({
