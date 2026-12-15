@@ -59,6 +59,15 @@ function labelInput(container: HTMLElement, label: string) {
 	return input;
 }
 
+function trackerPanel(container: HTMLElement, title: string) {
+	const section = container.querySelector(`section[aria-label="${title}"]`);
+	const button = section?.querySelector<HTMLButtonElement>(`button[aria-label="${title}"][type="button"]`);
+	const body = document.getElementById(button?.getAttribute("aria-controls") ?? "");
+	const count = document.getElementById(button?.getAttribute("aria-describedby") ?? "");
+	if (!section || !button || !body || !count || !section.contains(body)) throw new Error(`Missing tracker panel: ${title}`);
+	return { section, button, body, count, toggle: () => act(async () => button.click()) };
+}
+
 it("hides Done in both lists, intersects stage with an OR of roles, and uses masked labels with canonical links", async () => {
 	const base = { projectKey: "alpha", done: false, followed: true, responsible: "@sample-a \\ @sample-b", rowToken: "fixture-token" };
 	const mine: Extract<TrackerSnapshot, { login: string }>["mine"] = [
@@ -70,16 +79,24 @@ it("hides Done in both lists, intersects stage with an OR of roles, and uses mas
 	const sync = spyOn(apiClient, "syncTracker").mockResolvedValue({ login: "@sample-a", context: "old", mine, followed: mine });
 	try {
 		const container = await render();
-		const mineSection = container.querySelector('section[aria-label="My tasks"]');
-		const followedSection = container.querySelector('section[aria-label="Followed tasks"]');
-		if (!mineSection || !followedSection) throw new Error("Missing tracker lists.");
+		const minePanel = trackerPanel(container, "My tasks");
+		const followedPanel = trackerPanel(container, "Followed tasks");
+		const { section: mineSection } = minePanel;
+		const { section: followedSection } = followedPanel;
 		const shown = (section: Element) => [...section.querySelectorAll("li a span")].map((span) => span.textContent);
+		const counts = () => [minePanel.count.textContent, followedPanel.count.textContent];
+		for (const panel of [minePanel, followedPanel]) {
+			expect(panel.button.getAttribute("aria-expanded")).toBe("true");
+			expect(panel.body.hidden).toBe(false);
+		}
+		expect(counts()).toEqual(["3", "3"]);
 		for (const section of [mineSection, followedSection]) {
 			expect(shown(section)).toEqual(["ALP-1.1", "ALP-2", "ALP-3"]);
 			expect(section.querySelector("li a")?.getAttribute("href")).toMatch(/^\/(board|tasks)\/sample-1\.1\b/i);
 			expect(section.querySelector("li")?.textContent).toContain("Analysis / Explore (Outline) · @sample-a \\ @sample-b");
 		}
 		await act(async () => labelInput(container, "Show Done").click());
+		expect(counts()).toEqual(["4", "4"]);
 		for (const section of [mineSection, followedSection]) expect(shown(section)).toContain("ALP-4");
 		await act(async () => labelInput(container, "Author").click());
 		await act(async () => labelInput(container, "Developer").click());
@@ -90,7 +107,30 @@ it("hides Done in both lists, intersects stage with an OR of roles, and uses mas
 		await act(async () => { select.value = "Analysis"; select.dispatchEvent(event); });
 		expect(shown(mineSection)).toEqual(["ALP-1.1"]);
 		expect(shown(followedSection)).toHaveLength(4);
-		await act(async () => mineSection.querySelector("button")?.click());
+		minePanel.button.focus();
+		await minePanel.toggle();
+		expect(minePanel.button.getAttribute("aria-expanded")).toBe("false");
+		expect(minePanel.body.hidden).toBe(true);
+		expect(minePanel.body.querySelector("select, input, button, a")).toBeNull();
+		expect(document.activeElement).toBe(minePanel.button);
+		expect(shown(followedSection)).toHaveLength(4);
+		await followedPanel.toggle();
+		expect(followedPanel.button.getAttribute("aria-expanded")).toBe("false");
+		expect(followedPanel.body.hidden).toBe(true);
+		expect(followedPanel.body.querySelector("input, button, a")).toBeNull();
+		expect(counts()).toEqual(["1", "4"]);
+		await act(async () => labelInput(container, "Show Done").click());
+		expect(counts()).toEqual(["1", "3"]);
+		await followedPanel.toggle();
+		expect(shown(followedSection)).toHaveLength(3);
+		expect(minePanel.body.hidden).toBe(true);
+		await minePanel.toggle();
+		expect(minePanel.body.querySelector("select")?.value).toBe("Analysis");
+		expect(labelInput(minePanel.body, "Author").checked).toBe(true);
+		expect(labelInput(minePanel.body, "Developer").checked).toBe(true);
+		expect(shown(mineSection)).toEqual(["ALP-1.1"]);
+		expect(sync.mock.calls).toEqual([[]]);
+		await act(async () => mineSection.querySelector<HTMLButtonElement>("li button")?.click());
 		expect(sync).toHaveBeenLastCalledWith({ taskId: "SAMPLE-1.1", follow: false, context: "old", rowToken: base.rowToken });
 	} finally {
 		sync.mockRestore();
@@ -130,7 +170,7 @@ it("shows the local login hint without exposing either list when identity is not
 	}
 });
 
-it("opens the normal task route with a history fragment from either list", async () => {
+it("keeps canonical task and history navigation after reopening either panel", async () => {
 	const base = { projectKey: "alpha", status: "Draft", stage: "Analysis", done: false, followed: true, responsible: "" };
 	const sync = spyOn(apiClient, "syncTracker").mockResolvedValue({ login: "@sample-a", context: "old",
 		mine: [{ ...base, id: "DRAFT-1", title: "One", roles: ["taskAuthor"] }],
@@ -138,11 +178,16 @@ it("opens the normal task route with a history fragment from either list", async
 	});
 	try {
 		const container = await render();
-		const link = container.querySelector('[aria-label="My tasks"] li a');
-		expect(link?.getAttribute("href")).toMatch(/^\/(board|tasks)\/draft-1\b/i);
-		expect(link?.textContent).toContain("ALP-1");
-		for (const [label, id] of [["My tasks", "DRAFT-1"], ["Followed tasks", "SAMPLE-2"]]) {
-			const menu = container.querySelector<HTMLButtonElement>(`section[aria-label="${label}"] button[aria-label="More actions"]`);
+		for (const [label, id, mask] of [["My tasks", "DRAFT-1", "ALP-1"], ["Followed tasks", "SAMPLE-2", "ALP-2"]] as const) {
+			const panel = trackerPanel(container, label);
+			await panel.toggle();
+			await panel.toggle();
+			const link = panel.body.querySelector<HTMLAnchorElement>("li a");
+			expect(link?.getAttribute("href")).toMatch(new RegExp(`^/(board|tasks)/${id}\\b`, "i"));
+			expect(link?.textContent).toContain(mask);
+			await act(async () => link?.click());
+			expect(container.querySelector("output")?.getAttribute("data-route")).toBe(`/tracker?task=${id}`);
+			const menu = panel.body.querySelector<HTMLButtonElement>('button[aria-label="More actions"]');
 			if (!menu) throw new Error("Missing row menu");
 			await act(async () => menu.click());
 			const item = container.querySelector<HTMLButtonElement>('[role="menuitem"]');
@@ -156,14 +201,16 @@ it("opens the normal task route with a history fragment from either list", async
 	}
 });
 
-it("keeps input on errors, refreshes a stale context without replay, and clears a missing stage filter", async () => {
+it("keeps panel state and form input on refresh, and clears a missing stage after a stale context", async () => {
 	const base = { id: "SAMPLE-1", title: "One", status: "Outline", done: false, followed: true, responsible: "", roles: [] };
 	const sync = spyOn(apiClient, "syncTracker").mockResolvedValue({ login: "@sample-a", context: "old", mine: [{ ...base, stage: "Analysis" }], followed: [] });
 	try {
 		const container = await render();
+		const minePanel = trackerPanel(container, "My tasks");
+		const followedPanel = trackerPanel(container, "Followed tasks");
 		const select = container.querySelector("select");
 		const input = labelInput(container, "Canonical task ID");
-		if (!dom || !select || !input.form) throw new Error("Missing tracker controls");
+		if (!dom || !select) throw new Error("Missing tracker controls");
 		const { window } = dom;
 		expect(container.textContent).toContain("Unassigned");
 		await act(async () => {
@@ -172,17 +219,41 @@ it("keeps input on errors, refreshes a stale context without replay, and clears 
 			Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, "SAMPLE-1");
 			input.dispatchEvent(new window.Event("input", { bubbles: true }));
 		});
-		const submit = () => act(async () => input.form?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+		const emptyText = followedPanel.body.querySelector("p")?.textContent;
+		expect(emptyText).toBeTruthy();
+		await followedPanel.toggle();
+		expect(followedPanel.body.hidden).toBe(true);
+		expect(followedPanel.body.querySelector("form, p")).toBeNull();
+		expect(followedPanel.count.textContent).toBe("0");
+		expect(minePanel.body.hidden).toBe(false);
+		expect(sync.mock.calls).toEqual([[]]);
+		sync.mockResolvedValueOnce({ login: "@sample-a", context: "fresh", mine: [
+			{ ...base, stage: "Analysis" }, { ...base, id: "SAMPLE-2", stage: "Analysis" },
+		], followed: [] });
+		await act(async () => container.querySelector<HTMLButtonElement>("header button")?.click());
+		expect(sync.mock.calls).toEqual([[], [undefined]]);
+		expect(followedPanel.button.getAttribute("aria-expanded")).toBe("false");
+		expect(followedPanel.body.hidden).toBe(true);
+		expect(minePanel.button.getAttribute("aria-expanded")).toBe("true");
+		expect(minePanel.count.textContent).toBe("2");
+		expect(select.value).toBe("Analysis");
+		await followedPanel.toggle();
+		expect(followedPanel.body.querySelector("p")?.textContent).toBe(emptyText);
+		const restoredInput = labelInput(container, "Canonical task ID");
+		expect(restoredInput.value).toBe("SAMPLE-1");
+		const form = restoredInput.form;
+		if (!form) throw new Error("Missing subscription form");
+		const submit = () => act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
 		for (const [status, message] of [[404, "No unambiguous task"], [500, "Could not update the tracker"]] as const) {
 			sync.mockRejectedValueOnce(new ApiError("Rejected", status));
 			await submit();
 			expect(container.querySelector('[role="alert"]')?.textContent).toContain(message);
-			expect(input.value).toBe("SAMPLE-1");
+			expect(restoredInput.value).toBe("SAMPLE-1");
 		}
 		const before = sync.mock.calls.length;
 		sync.mockRejectedValueOnce(new ApiError("Expired", 409)).mockResolvedValueOnce({ login: "@sample-b", context: "new", mine: [{ ...base, stage: "QA" }], followed: [] });
 		await submit();
-		expect(sync.mock.calls.slice(before)).toEqual([[{ taskId: "SAMPLE-1", follow: true, context: "old" }], []]);
+		expect(sync.mock.calls.slice(before)).toEqual([[{ taskId: "SAMPLE-1", follow: true, context: "fresh" }], []]);
 		expect(container.textContent).toContain("@sample-b");
 		expect(container.querySelector("select")?.value).toBe("");
 		expect(labelInput(container, "Canonical task ID").value).toBe("SAMPLE-1");

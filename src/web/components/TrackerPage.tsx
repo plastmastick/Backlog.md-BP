@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import type { TrackerAction, TrackerRole, TrackerSnapshot } from "../../core/task-tracker.ts";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
@@ -8,6 +8,7 @@ import { TASK_HISTORY_FRAGMENT } from "../lib/task-links";
 import ActionsMenu from "./ActionsMenu";
 import TaskLink, { useOpenTask } from "./TaskLink";
 import { Button } from "./ui";
+import { ChevronRightIcon } from "./ui/icons";
 
 const roleLabels = {
 	assignee: "tracker.assignee",
@@ -48,6 +49,39 @@ function TaskRow({ row, busy, onToggle }: { row: Row; busy: boolean; onToggle: (
 	);
 }
 
+function TrackerPanel({ title, count, expanded, onToggle, children }: {
+	title: string;
+	count: number;
+	expanded: boolean;
+	onToggle: () => void;
+	children: ReactNode;
+}) {
+	const bodyId = useId();
+	const countId = `${bodyId}-count`;
+	return (
+		<section className="rounded-panel border border-line bg-surface" aria-label={title}>
+			<h2 className="font-semibold text-ink">
+				<button
+					type="button"
+					className="focus-ring flex w-full items-center gap-2 rounded-panel px-3 py-2 text-start hover:bg-hover"
+					aria-label={title}
+					aria-describedby={countId}
+					aria-expanded={expanded}
+					aria-controls={bodyId}
+					onClick={onToggle}
+				>
+					<ChevronRightIcon className={`size-4 shrink-0 ${expanded ? "rotate-90" : ""}`} />
+					{title}
+					<span id={countId} className="rounded-chip bg-surface-2 px-1.5 font-mono text-xs text-ink-3">{count}</span>
+				</button>
+			</h2>
+			<div id={bodyId} hidden={!expanded} className="space-y-3 px-3 pb-3">
+				{expanded && children}
+			</div>
+		</section>
+	);
+}
+
 export default function TrackerPage() {
 	const { apiClient } = useBrowserAccess();
 	const { t } = useI18n();
@@ -58,6 +92,8 @@ export default function TrackerPage() {
 	const [roles, setRoles] = useState<TrackerRole[]>([]);
 	const [stage, setStage] = useState("");
 	const [taskId, setTaskId] = useState("");
+	const [mineExpanded, setMineExpanded] = useState(true);
+	const [followedExpanded, setFollowedExpanded] = useState(true);
 
 	useEffect(() => {
 		let current = true;
@@ -122,8 +158,8 @@ export default function TrackerPage() {
 					<span className="font-mono">{snapshot.login}</span>
 					<label className="flex items-center gap-2"><input type="checkbox" checked={showDone} onChange={(event) => setShowDone(event.target.checked)} />{t("tracker.showDone")}</label>
 				</div>
-				<section className="grid gap-3" aria-label={t("tracker.mine")}>
-					<h2 className="font-semibold">{t("tracker.mine")}</h2>
+				<TrackerPanel title={t("tracker.mine")} count={visibleMine.length} expanded={mineExpanded}
+					onToggle={() => setMineExpanded((expanded) => !expanded)}>
 					<div className="flex flex-wrap items-end gap-3">
 						<fieldset className="flex flex-wrap gap-2">
 							<legend className="mb-1 text-sm">{t("tracker.roles")}</legend>
@@ -138,9 +174,9 @@ export default function TrackerPage() {
 						</select></label>
 					</div>
 					{list(visibleMine)}
-				</section>
-				<section className="grid gap-3" aria-label={t("tracker.followed")}>
-					<h2 className="font-semibold">{t("tracker.followed")}</h2>
+				</TrackerPanel>
+				<TrackerPanel title={t("tracker.followed")} count={visibleFollowed.length} expanded={followedExpanded}
+					onToggle={() => setFollowedExpanded((expanded) => !expanded)}>
 					<form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
 						event.preventDefault();
 						if (!busy && taskId.trim()) void update({ taskId: taskId.trim(), follow: true }, true);
@@ -151,7 +187,7 @@ export default function TrackerPage() {
 						<Button type="submit" disabled={busy || !taskId.trim()}>{t("tracker.follow")}</Button>
 					</form>
 					{list(visibleFollowed)}
-				</section>
+				</TrackerPanel>
 			</>}
 		</div>
 	);

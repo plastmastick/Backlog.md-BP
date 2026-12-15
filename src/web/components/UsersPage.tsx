@@ -43,7 +43,8 @@ export default function UsersPage() {
 		{Boolean(entries?.length) && <ul aria-busy={pending} className="divide-y divide-line rounded-control border border-line px-3">
 			{entries?.map(({ login, role }, index) => <li key={`${login}:${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
 				<span className="font-mono text-sm wrap-anywhere">{login}</span>
-				{canWrite ? <select aria-label={t("boardMetadata.roleFor", { login })} className="property-field min-w-32" disabled={pending}
+				{canWrite ? <select aria-label={t("boardMetadata.roleFor", { login })} disabled={pending}
+					className="property-field min-w-32 [&_option]:bg-[Canvas] [&_option]:text-[CanvasText] [&_option:checked]:bg-[Highlight] [&_option:checked]:text-[HighlightText]"
 					value={role ?? ""} onChange={(event) => void save(login, event.target.value)}>
 					<option value="">{t("common.none")}</option>
 					{PARTICIPANT_ROLES.map((name) => <option key={name}>{name}</option>)}
