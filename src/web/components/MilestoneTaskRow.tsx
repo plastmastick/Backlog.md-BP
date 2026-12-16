@@ -17,11 +17,12 @@ export interface MilestoneTaskDrag {
 
 interface MilestoneTaskRowProps {
 	task: Task;
+	taskLabel: string;
 	/** The configured statuses in workflow order, for the status mark. */
 	statuses: string[];
 	/** The configured priorities, highest first, for the priority bars. */
 	priorities?: string[];
-	/** The width of the ID column: the longest ID on the page in ch, so the titles of every group line up. */
+	/** The width of the ID column: the longest displayed label in ch. */
 	idWidth: string;
 	/** Present where the page can move tasks: the row then drags, unless its task cannot change here. */
 	drag?: MilestoneTaskDrag;
@@ -35,7 +36,7 @@ const COLUMNS = "grid-cols-[14px_auto_14px_minmax(0,1fr)]";
  * One task of a group on the Milestones page, drawn as a row of the Tasks list. A list of 64rem or more shows the row on
  * one line and cuts a long title with an ellipsis; a narrower list wraps the title.
  */
-export default function MilestoneTaskRow({ task, statuses, priorities, idWidth, drag }: MilestoneTaskRowProps) {
+export default function MilestoneTaskRow({ task, taskLabel, statuses, priorities, idWidth, drag }: MilestoneTaskRowProps) {
 	const { t } = useI18n();
 	const openTask = useOpenTask();
 	const [isDragging, setIsDragging] = useState(false);
@@ -63,7 +64,7 @@ export default function MilestoneTaskRow({ task, statuses, priorities, idWidth, 
 				task={task}
 				draggable={false}
 				title={task.title}
-				aria-label={taskLinkLabel(task, t)}
+				aria-label={taskLinkLabel({ ...task, id: taskLabel }, t)}
 				className={TASK_ROW_TITLE_LINK}
 			>
 				{task.title}
@@ -96,7 +97,7 @@ export default function MilestoneTaskRow({ task, statuses, priorities, idWidth, 
 					<PriorityBars priority={task.priority} priorities={priorities} />
 				</span>
 				<span className="font-mono text-xs leading-5 font-medium text-ink-3" style={{ width: idWidth }}>
-					{task.id}
+					{taskLabel}
 				</span>
 				<span className="flex h-5 items-center">
 					<StatusMark status={task.status} statuses={statuses} />

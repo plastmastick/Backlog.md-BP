@@ -6,6 +6,7 @@ import { renderToString } from "react-dom/server";
 import { HashRouter, MemoryRouter, Route, Routes } from "react-router-dom";
 import { type TaskDetail, toTaskDetail } from "../core/task-detail.ts";
 import type { Decision, Document, Task } from "../types/index.ts";
+import { AppContent } from "../web/App.tsx";
 import DecisionDetail from "../web/components/DecisionDetail.tsx";
 import DecisionLog from "../web/components/DecisionLog.tsx";
 import DocumentationDetail from "../web/components/DocumentationDetail.tsx";
@@ -28,12 +29,14 @@ const globals = [
 	"navigator",
 	"localStorage",
 	"Element",
+	"Node",
 	"HTMLElement",
 	"HTMLInputElement",
 	"HTMLTextAreaElement",
 	"HTMLSelectElement",
 	"Event",
 	"CustomEvent",
+	"WebSocket",
 	"requestAnimationFrame",
 	"cancelAnimationFrame",
 	"IS_REACT_ACT_ENVIRONMENT",
@@ -43,6 +46,14 @@ const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
 let dom: JSDOM | undefined;
 let root: Root | undefined;
 let container: HTMLElement;
+let socket: TestWebSocket | undefined;
+
+class TestWebSocket {
+	onmessage: ((message: { data: string }) => void) | null = null;
+
+	constructor() { socket = this; }
+	close() {}
+}
 
 beforeEach(() => {
 	dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
@@ -63,12 +74,14 @@ beforeEach(() => {
 		navigator: window.navigator,
 		localStorage: window.localStorage,
 		Element: window.Element,
+		Node: window.Node,
 		HTMLElement: window.HTMLElement,
 		HTMLInputElement: window.HTMLInputElement,
 		HTMLTextAreaElement: window.HTMLTextAreaElement,
 		HTMLSelectElement: window.HTMLSelectElement,
 		Event: window.Event,
 		CustomEvent: window.CustomEvent,
+		WebSocket: TestWebSocket,
 		requestAnimationFrame: (cb: FrameRequestCallback) => window.setTimeout(cb, 0),
 		cancelAnimationFrame: (id: number) => window.clearTimeout(id),
 		IS_REACT_ACT_ENVIRONMENT: true,
@@ -84,6 +97,7 @@ beforeEach(() => {
 afterEach(() => {
 	act(() => root?.unmount());
 	root = undefined;
+	socket = undefined;
 	dom?.window.close();
 	dom = undefined;
 	globalThis.fetch = originalFetch;
@@ -129,6 +143,186 @@ function visibleDocumentHrefs(scope: ParentNode = container): (string | null)[] 
 const sampleDocument = { createdDate: "2026-01-01", rawContent: "" };
 
 describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
+	it("masks only the document's own leading ID and the task-materials segment, without changing either href", async () => {
+		const config = {
+			projectName: "Example board",
+			prefixes: { task: "item" },
+			statuses: ["To Do", "Done"],
+			boardProjects: [
+				{ key: "sample", name: "Sample", code: "SMP" },
+				{ key: "other", name: "Other sample", code: "OTH" },
+			],
+		};
+		const task = (id: string, extra: Partial<Task> = {}): Task => ({
+			id, title: "Sample task", status: "To Do", assignee: [], labels: [], dependencies: [],
+			createdDate: "2026-01-01", projectKey: "sample", ...extra,
+		});
+		const file = (path: string, title: string) => ({
+			id: "", kind: "file", path, title, createdDate: "2026-01-01", rawContent: "",
+		}) satisfies DocumentWithDetail;
+		const managed = {
+			...file("task-materials/item-009.02/notes/doc-21.md", "[ITEM-9.2] Managed ITEM-10"),
+			kind: "managed" as const,
+			id: "doc-21",
+		};
+		const ordinary = file("task-materials/ITEM-10/extra notes.md", "ITEM-010: Plain ITEM-9.2");
+		const collision = file("task-materials/ITEM-12/collision.md", "[ITEM-12] Canonical collision");
+		const foreignPrefix = file("task-materials/OTHER-16/nested/context.md", "[ITEM-16] Different prefix");
+		const moving = file("task-materials/ITEM-16/move.md", "[ITEM-16] Moved task");
+		const exactA = file("task-materials/ITEM-18/first.md", "[ITEM-18] First exact collision");
+		const exactB = file("task-materials/ITEM-19/second.md", "[ITEM-19] Second exact collision");
+		const docs = [
+			managed,
+			ordinary,
+			collision,
+			foreignPrefix,
+			moving,
+			exactA,
+			exactB,
+			file("task-materials/ITEM-10/conflict.md", "[ITEM-9.2] Different task"),
+			file("task-materials/ITEM-10/no-token.md", "Notes for ITEM-10"),
+			file("task-materials/ITEM-10/legacy.md", "ITEM-10-extra: Not an ID token"),
+			file("task-materials/ITEM-11/missing.md", "ITEM-11: Missing task"),
+			file("task-materials/ITEM-11/mismatch.md", "ITEM-10: Different even if path is missing"),
+			file("task-materials/ITEM-13/unknown.md", "ITEM-13: Unknown key"),
+			file("task-materials/ITEM-14/archive.md", "ITEM-14: Archived task"),
+			file("task-materials/ITEM-15/draft.md", "ITEM-15: True draft"),
+			file("task-materials/ITEM-16-suffix/ITEM-16/segment.md", "ITEM-16"),
+			file("task-materials/ITEM-17/archive-flag.md", "ITEM-17: Archived flag only"),
+		];
+		let activeTasks = [
+			task("ITEM-009.02"), task("ITEM-12"), task("ITEM-13", { projectKey: "unknown" }),
+			task("ITEM-14", { source: "archived" }), task("ITEM-15", { filePath: "backlog/drafts/item-15.md" }),
+			task("ITEM-16"), { ...task("ITEM-17"), archived: true },
+			task("ITEM-18", { title: "First active sample", filePath: "backlog/tasks/item-18-active.md" }),
+			task("ITEM-19", { title: "Second active sample", filePath: "backlog/tasks/item-19-active.md", projectKey: "other" }),
+		];
+		const completed = (id: string, extra?: Partial<Task>) => ({
+			...task(id, { status: "Done", source: "archived", ...extra }), archived: true,
+		});
+		const completedTasks = [
+			completed("ITEM-10"), completed("ITEM-012"),
+			completed("ITEM-18", { title: "First independent history", filePath: "backlog/completed/item-18-history.md", projectKey: "other" }),
+			completed("ITEM-19", { title: "Second independent history", filePath: "backlog/completed/item-19-history.md" }),
+		];
+		const completedPath = "/api/tasks?state=completed";
+		const completedReads: Array<ReturnType<typeof Promise.withResolvers<Response>>> = [];
+		const unavailable = () => Response.json({ error: "Supplement unavailable" }, { status: 403 });
+		const requests: string[] = [];
+		globalThis.fetch = (async (input) => {
+			const { pathname: path, search } = new URL(String(input), "http://localhost");
+			requests.push(`${path}${search}`);
+			if (`${path}${search}` === completedPath) {
+				const request = Promise.withResolvers<Response>();
+				completedReads.push(request);
+				return request.promise;
+			}
+			if (path === "/api/status") return Response.json({ initialized: true });
+			if (path === "/api/config") return Response.json(config);
+			if (path === "/api/statuses") return Response.json(config.statuses);
+			if (path === "/api/search") return Response.json([
+				...activeTasks.map((task) => ({ type: "task", task })),
+				...docs.map((document) => ({ type: "document", document })),
+			]);
+			return Response.json([]);
+		}) as typeof fetch;
+		await mount(<I18nProvider initialPreference="en"><AppContent onDependencyCleanup={() => {}} /></I18nProvider>, "/documentation");
+		const managedLink = () => container.querySelector('a[href="/documentation/21/item-92-managed-item-10"]');
+		const linkFor = (path: string) => container.querySelector(`a[href="/documentation/file?${new URLSearchParams({ path })}"]`);
+		const refresh = () => act(async () => socket?.onmessage?.({ data: "tasks-updated" }));
+		const finish = (index: number, response: Response) => act(async () => completedReads[index]!.resolve(response));
+		const folderIn = (scope: ParentNode, name: string) =>
+			[...scope.querySelectorAll<HTMLButtonElement>(":scope > li > h3 > button")].find(
+				(button) => button.querySelector("span")?.textContent === name,
+			);
+		const contentsOf = (button: HTMLButtonElement) => document.getElementById(button.getAttribute("aria-controls")!)!;
+		const toggle = (button: HTMLButtonElement) => act(async () => button.click());
+		const materials = [...container.querySelectorAll<HTMLButtonElement>("h3 > button")].find(
+			(button) => button.querySelector("span")?.textContent === "task-materials",
+		)!;
+		expect(managedLink()).toBeNull();
+		await toggle(materials);
+		const materialsContents = contentsOf(materials);
+		const managedFolder = folderIn(materialsContents, "item-009.02")!;
+		await toggle(managedFolder);
+		const notes = folderIn(contentsOf(managedFolder), "notes")!;
+		await toggle(notes);
+		for (const name of ["ITEM-10", "ITEM-11", "ITEM-12", "ITEM-13", "ITEM-14", "ITEM-15", "ITEM-16", "ITEM-17", "ITEM-18", "ITEM-19"]) {
+			await toggle(folderIn(materialsContents, name)!);
+		}
+		for (const [name, child] of [["OTHER-16", "nested"], ["ITEM-16-suffix", "ITEM-16"]] as const) {
+			const folder = folderIn(materialsContents, name)!;
+			await toggle(folder);
+			await toggle(folderIn(contentsOf(folder), child)!);
+		}
+		expect(managedLink()?.textContent).toContain("[ITEM-9.2] Managed ITEM-10");
+		expect(linkFor(ordinary.path)?.textContent).toContain("ITEM-010: Plain ITEM-9.2");
+		await finish(0, unavailable());
+		expect(managedLink()?.textContent).toContain("[ITEM-9.2] Managed ITEM-10");
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		await refresh();
+		await finish(1, Response.json(completedTasks));
+		expect(managedLink()?.textContent).toContain("[SMP-9.2] Managed ITEM-10");
+		expect(linkFor(ordinary.path)?.textContent).toContain("SMP-010: Plain ITEM-9.2");
+		expect(linkFor(collision.path)?.textContent).toContain("[ITEM-12] Canonical collision");
+		expect(linkFor(foreignPrefix.path)?.textContent).toContain("[ITEM-16] Different prefix");
+		expect(linkFor(moving.path)?.textContent).toContain("[SMP-16] Moved task");
+		expect(linkFor(exactA.path)?.textContent).toContain("[ITEM-18] First exact collision");
+		expect(linkFor(exactB.path)?.textContent).toContain("[ITEM-19] Second exact collision");
+		expect(folderIn(materialsContents, "SMP-009.02")).toBe(managedFolder);
+		expect(folderIn(contentsOf(managedFolder), "notes")).toBe(notes);
+		await toggle(managedFolder);
+		expect(managedLink()).toBeNull();
+		await toggle(managedFolder);
+		expect(managedLink()?.closest("ul")?.id).toBe(contentsOf(folderIn(contentsOf(managedFolder), "notes")!).id);
+		for (const label of [
+			"[ITEM-9.2] Different task", "Notes for ITEM-10", "ITEM-10-extra: Not an ID token",
+			"ITEM-11: Missing task", "ITEM-10: Different even if path is missing", "ITEM-13: Unknown key",
+			"ITEM-14: Archived task", "ITEM-15: True draft", "ITEM-17: Archived flag only",
+		]) expect(container.textContent).toContain(label);
+		for (const label of ["SMP-10", "ITEM-11", "ITEM-12", "ITEM-13", "ITEM-14", "ITEM-15", "SMP-16", "ITEM-17", "ITEM-18", "ITEM-19"]) {
+			expect(folderIn(materialsContents, label)).toBeDefined();
+		}
+		expect(folderIn(contentsOf(folderIn(materialsContents, "OTHER-16")!), "nested")).toBeDefined();
+		expect(folderIn(contentsOf(folderIn(materialsContents, "ITEM-16-suffix")!), "ITEM-16")).toBeDefined();
+		const search = container.querySelector<HTMLInputElement>('input[aria-label="Search docs"]')!;
+		await act(async () => setNativeInputValue(search, "ITEM-010: Plain"));
+		expect(container.textContent).toContain("SMP-010: Plain");
+		await act(async () => setNativeInputValue(search, "SMP-010: Plain"));
+		expect(container.textContent).not.toContain("Plain ITEM-9.2");
+		await act(async () => setNativeInputValue(search, ""));
+		const taskListReads = () => requests.filter((url) => url === "/api/tasks" || url.startsWith("/api/tasks?"));
+		expect(taskListReads()).toEqual([completedPath, completedPath]);
+
+		// The same card may temporarily appear in both sources during a move.
+		const afterMove = [...completedTasks, completed("ITEM-16")];
+		await refresh();
+		await finish(2, Response.json(afterMove));
+		expect(linkFor(moving.path)?.textContent).toContain("[ITEM-16] Moved task");
+		activeTasks = activeTasks.filter(({ id }) => id !== "ITEM-16");
+		await refresh();
+		expect(linkFor(moving.path)?.textContent).toContain("[ITEM-16] Moved task");
+		await finish(3, Response.json(afterMove));
+		expect(linkFor(moving.path)?.textContent).toContain("[SMP-16] Moved task");
+
+		// Neither an in-flight read nor a failed read may turn a known collision into a match.
+		await refresh();
+		expect(taskListReads()).toEqual(Array(5).fill(completedPath));
+		expect(managedLink()?.textContent).toContain("[ITEM-9.2] Managed ITEM-10");
+		expect(linkFor(exactA.path)?.textContent).toContain("[ITEM-18] First exact collision");
+		expect(linkFor(exactB.path)?.textContent).toContain("[ITEM-19] Second exact collision");
+		await refresh();
+		expect(taskListReads()).toEqual(Array(6).fill(completedPath));
+		await finish(5, unavailable());
+		// A successful but superseded response does not restore masks after the newer failure.
+		await finish(4, Response.json([]));
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(linkFor(ordinary.path)?.textContent).toContain("ITEM-010: Plain ITEM-9.2");
+		expect(managedLink()?.textContent).toContain("[ITEM-9.2] Managed ITEM-10");
+		expect(linkFor(exactA.path)?.textContent).toContain("[ITEM-18] First exact collision");
+		expect(linkFor(exactB.path)?.textContent).toContain("[ITEM-19] Second exact collision");
+	});
+
 	it("localizes the empty documents list and distinguishes a missing document from a server error", async () => {
 		let status = 404;
 		globalThis.fetch = (async () => Response.json({ error: "Sample diagnostic" }, { status })) as unknown as typeof fetch;

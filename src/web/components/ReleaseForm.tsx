@@ -4,6 +4,7 @@ import type { ReleaseComponent } from "../../types/release";
 import { canonicalTaskId } from "../../utils/task-id";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabeler } from "../contexts/ProjectContext";
 import { releaseErrorMessage, useReleaseRead } from "../hooks/useReleaseRead";
 import type { ApiClient } from "../lib/api";
 import { APP_PAGES } from "../lib/app-pages";
@@ -68,6 +69,7 @@ export function ReleaseTaskPicker({
 }) {
 	const { t } = useI18n();
 	const { result, retry } = useReleaseRead(fetchPublishedTasks);
+	const labelTask = useBoardTaskLabeler();
 	const [query, setQuery] = useState("");
 	const term = query.trim().toLowerCase();
 	const tasks = result.state === "ready" ? result.value.filter((task) => !excluded?.has(canonicalTaskId(task.id))) : [];
@@ -99,19 +101,19 @@ export function ReleaseTaskPicker({
 							<p className="text-ink-3">{t("release.noMatchedTasks")}</p>
 						) : (
 							<ul className="max-h-64 divide-y divide-line-soft overflow-y-auto rounded-control border border-line">
-								{matches.map(({ id, title }) => (
-									<li key={id}>
+								{matches.map((task) => (
+									<li key={task.id}>
 										<label className="flex min-h-9 cursor-pointer items-start gap-2 p-2 text-[13px] hover:bg-hover">
 											<input
 												type="checkbox"
-												checked={selected.includes(id)}
+												checked={selected.includes(task.id)}
 												className="mt-0.5 shrink-0"
 												onChange={(event) => {
-													onChange(event.target.checked ? [...selected, id] : selected.filter((item) => item !== id));
+													onChange(event.target.checked ? [...selected, task.id] : selected.filter((item) => item !== task.id));
 												}}
 											/>
 											<span className="min-w-0 wrap-anywhere">
-												<span className="font-mono text-ink-3">{id}</span> {title}
+												<span className="font-mono text-ink-3">{labelTask(task)}</span> {task.title}
 											</span>
 										</label>
 									</li>

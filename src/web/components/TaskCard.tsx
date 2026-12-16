@@ -2,7 +2,7 @@ import React from 'react';
 import { type Task } from '../../types';
 import { unansweredQuestions } from '../../utils/task-questions';
 import { useI18n } from '../contexts/I18nContext';
-import { useBoardTaskLabel } from '../contexts/ProjectContext';
+import { useBoardTaskLabeler } from '../contexts/ProjectContext';
 import { readSubtaskLevel, type SubtaskLevels, type TaskNesting } from '../lib/task-nesting';
 import AcceptanceCriteriaProgress, { getAcceptanceCriteriaProgressCounts } from './AcceptanceCriteriaProgress';
 import OpenQuestionsMark from './OpenQuestionsMark';
@@ -94,7 +94,9 @@ const TaskCard: React.FC<TaskCardProps> = ({
 }) => {
   const [isDragging, setIsDragging] = React.useState(false);
   const { locale, t, tPlural } = useI18n();
-  const taskLabel = useBoardTaskLabel(task);
+  const labelTask = useBoardTaskLabeler();
+  const taskLabel = labelTask(task);
+  const parent = task.parentTaskId ? nesting.all.parentOf(task) : null;
   const [showBranchTooltip, setShowBranchTooltip] = React.useState(false);
   const subtasksId = React.useId();
   const { progress: subtaskProgress, isOpen: areSubtasksOpen } = readSubtaskLevel(task, task.id, nesting, subtaskLevels, statuses);
@@ -237,7 +239,7 @@ const TaskCard: React.FC<TaskCardProps> = ({
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <PriorityBars priority={task.priority} priorities={priorities} />
             {task.parentTaskId && (
-              <ParentTaskLink task={task} parent={nesting.all.parentOf(task)} />
+              <ParentTaskLink task={task} parent={parent} labelId={parent ? labelTask(parent) : undefined} />
             )}
             <span className="min-w-0 font-mono text-xs font-medium text-ink-3 wrap-anywhere" title={taskLabel === task.id ? undefined : task.id}>{taskLabel}</span>
             <span className="ml-auto flex shrink-0 items-center gap-2">

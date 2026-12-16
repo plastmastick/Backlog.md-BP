@@ -1,14 +1,19 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { isDraftTaskRecord } from "../../core/task-lifecycle";
+import type { Task } from "../../types";
 import { documentKey, documentSelector } from "../../utils/document-id";
 import { getDocumentSubPathFromRelativePath } from "../../utils/document-path";
 import { collectAvailableLabels, matchesLabelFilter } from "../../utils/label-filter";
+import { canonicalTaskId, isNumericTaskId } from "../../utils/task-id";
 import { parseStoredUtcDate } from "../../utils/utc-timestamp";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabeler } from "../contexts/ProjectContext";
 import type { DocumentWithDetail } from "../lib/api";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { projectPageBase } from "../lib/workspace";
+import { buildTaskIdIndex, resolveTaskReference } from "../utils/task-id-links";
 import { documentUrlPath } from "../utils/urlHelpers";
 import LabelFilterDropdown from "./LabelFilterDropdown";
 import { RecordFilterTabs, RecordIndexHeader } from "./RecordPage";
@@ -18,6 +23,20 @@ import { Button } from "./ui";
 const desktopColumns = "@4xl:grid-cols-[minmax(0,1fr)_96px_220px_84px]";
 const chip =
 	"inline-block max-w-full truncate rounded-chip px-1.5 py-1 text-[11.5px] font-medium leading-none text-ink-2";
+const leadingTaskId = /^(?:\[([a-z]+-\d+(?:\.\d+)*)\]|([a-z]+-\d+(?:\.\d+)*)(?=\s|:|$))/i;
+
+function folderTaskId(folder: string): string | undefined {
+	const [root, segment] = folder.split("/", 2);
+	if (root === "task-materials" && segment && segment === segment.trim() && isNumericTaskId(segment)) return segment;
+	return undefined;
+}
+
+function documentTitleLabel(title: string, pathId: string | undefined, labelTaskId: (id: string) => string): string {
+	const token = leadingTaskId.exec(title);
+	const id = token?.[1] ?? token?.[2];
+	if (!token || !id || (pathId && canonicalTaskId(pathId) !== canonicalTaskId(id))) return title;
+	return token[0].replace(id, labelTaskId(id)) + title.slice(token[0].length);
+}
 
 function lastUpdateTime(doc: DocumentWithDetail) {
 	return parseStoredUtcDate(doc.updatedDate ?? doc.createdDate)?.getTime() ?? Number.NEGATIVE_INFINITY;
@@ -79,12 +98,14 @@ export function DocumentMark() {
 
 function DocumentRow({
 	doc,
+	titleLabel,
 	indexSearch,
 	dateFormat,
 	localScopeId,
 	showScopeBadge,
 }: {
 	doc: DocumentWithDetail;
+	titleLabel: string;
 	indexSearch: string;
 	dateFormat?: string;
 	localScopeId: string;
@@ -99,15 +120,15 @@ function DocumentRow({
 		scope?.id === "." ? t("workspace.rootScope") : (scope?.projectName || scope?.treePath || scope?.id || "");
 	const ariaLabel =
 		doc.kind === "file"
-			? t("docs.openFile", { path: doc.path, title: doc.title })
-			: t("common.openItem", { id: doc.id, title: doc.title });
+			? t("docs.openFile", { path: doc.path, title: titleLabel })
+			: t("common.openItem", { id: doc.id, title: titleLabel });
 	const rowClassName = `grid min-h-[42px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-1 border-t border-line-soft panel-gutter py-2 text-[13px] text-ink hover:bg-hover focus-ring @4xl:py-0 ${desktopColumns}`;
 	const rowContent = (
 		<>
 			<span className="flex min-w-0 items-center gap-[9px] font-medium">
 				<DocumentMark />
-				<span className="min-w-0 wrap-anywhere @4xl:truncate" title={doc.title}>
-					{doc.title}
+				<span className="min-w-0 wrap-anywhere @4xl:truncate" title={titleLabel}>
+					{titleLabel}
 				</span>
 				{showScopeBadge && scopeLabel && (
 					<span className={`${chip} shrink-0 bg-surface-2 font-mono text-[11px]`}>{scopeLabel}</span>
@@ -160,17 +181,35 @@ interface DocumentFolderProps {
 	searching: boolean;
 	toggledPaths: ReadonlySet<string>;
 	onToggle: (path: string) => void;
+	taskPrefix?: string;
+	labelTaskId: (id: string) => string;
 	indexSearch: string;
 	dateFormat?: string;
 	localScopeId: string;
 	showScopeBadge: boolean;
 }
 
-function DocumentFolder({ folder, depth = 0, searching, toggledPaths, onToggle, ...rowProps }: DocumentFolderProps) {
+function DocumentFolder({
+	folder,
+	depth = 0,
+	searching,
+	toggledPaths,
+	onToggle,
+	taskPrefix,
+	labelTaskId,
+	...rowProps
+}: DocumentFolderProps) {
 	const { t } = useI18n();
 	const listId = useId();
 	const defaultOpen = searching || folder.path === "";
 	const open = toggledPaths.has(folder.path) ? !defaultOpen : defaultOpen;
+	const pathTaskId = taskPrefix ? folderTaskId(folder.path) : undefined;
+	const folderLabel =
+		pathTaskId &&
+		folder.path === `task-materials/${pathTaskId}` &&
+		pathTaskId.toLowerCase().startsWith(`${taskPrefix?.toLowerCase()}-`)
+			? labelTaskId(pathTaskId)
+			: folder.name;
 	return (
 		<li>
 			<h3 className="border-t border-line-soft bg-surface-2 panel-gutter">
@@ -203,7 +242,7 @@ function DocumentFolder({ folder, depth = 0, searching, toggledPaths, onToggle, 
 							<path d="M2.5 4.5a1 1 0 0 1 1-1h2.6l1.4 1.5h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" />
 						</svg>
 					)}
-					<span className="truncate">{folder.name || t("docs.topLevel")}</span>
+					<span className="truncate">{folderLabel || t("docs.topLevel")}</span>
 					<span className="font-mono text-[11.5px] font-medium text-ink-3">{folder.count}</span>
 				</button>
 			</h3>
@@ -212,7 +251,7 @@ function DocumentFolder({ folder, depth = 0, searching, toggledPaths, onToggle, 
 					<>
 						{folder.records.map((doc) => (
 							<li key={`${doc.projectScope?.id ?? ""}:${doc.path || doc.id}`}>
-								<DocumentRow doc={doc} {...rowProps} />
+								<DocumentRow doc={doc} titleLabel={documentTitleLabel(doc.title, pathTaskId, labelTaskId)} {...rowProps} />
 							</li>
 						))}
 						{folder.children.map((child) => (
@@ -223,6 +262,8 @@ function DocumentFolder({ folder, depth = 0, searching, toggledPaths, onToggle, 
 								searching={searching}
 								toggledPaths={toggledPaths}
 								onToggle={onToggle}
+								taskPrefix={taskPrefix}
+								labelTaskId={labelTaskId}
 								{...rowProps}
 							/>
 						))}
@@ -235,6 +276,7 @@ function DocumentFolder({ folder, depth = 0, searching, toggledPaths, onToggle, 
 
 interface DocumentationIndexProps {
 	docs: DocumentWithDetail[];
+	taskLabelSource?: { activeTasks: Task[]; prefix: string; dataVersion: number };
 	archivedDocs?: DocumentWithDetail[];
 	isLoading: boolean;
 	error?: Error | null;
@@ -245,6 +287,7 @@ interface DocumentationIndexProps {
 /** Selected labels and search text live in the URL so a link, Back, or reload opens the same list. */
 export default function DocumentationIndex({
 	docs,
+	taskLabelSource,
 	archivedDocs,
 	isLoading,
 	error,
@@ -256,6 +299,44 @@ export default function DocumentationIndex({
 	const location = useLocation();
 	const [params, setParams] = useSearchParams();
 	const showingArchived = canWrite && params.get("archived") === "true";
+	const labelTask = useBoardTaskLabeler();
+	const activeTasks = isLoading ? undefined : taskLabelSource?.activeTasks;
+	const version = taskLabelSource?.dataVersion;
+	const [completedSnapshot, setCompletedSnapshot] = useState<{
+		api: typeof apiClient;
+		version: number;
+		activeTasks: Task[];
+		tasks: Task[];
+	}>();
+	useEffect(() => {
+		if (!activeTasks || version === undefined) return;
+		let current = true;
+		void apiClient.fetchTasks({ state: "completed", crossBranch: false }).then(
+			(tasks) => {
+				if (current && Array.isArray(tasks)) setCompletedSnapshot({ api: apiClient, version, activeTasks, tasks });
+			},
+			() => { /* This supplemental read must not block the document list. */ },
+		);
+		return () => { current = false; };
+	}, [apiClient, version, activeTasks]);
+	// An optimistic tasks update can replace the active array without advancing dataVersion.
+	const completedTasks = completedSnapshot?.api === apiClient && completedSnapshot.version === version &&
+		completedSnapshot.activeTasks === activeTasks
+		? completedSnapshot.tasks
+		: undefined;
+	const taskIndex = useMemo(() => {
+		if (!activeTasks || !completedTasks) return undefined;
+		const active = activeTasks.filter(
+			(task) => task.source !== "archived" && !("archived" in task && task.archived === true) && !isDraftTaskRecord(task),
+		);
+		// The completed endpoint scopes by directory. Keep both records even when their IDs match exactly.
+		const completed = completedTasks.filter((task) => !isDraftTaskRecord(task));
+		return buildTaskIdIndex([...active, ...completed]);
+	}, [activeTasks, completedTasks]);
+	function labelTaskId(id: string): string {
+		const task = taskIndex && resolveTaskReference(taskIndex, id);
+		return task ? labelTask({ id, projectKey: task.projectKey }) : id;
+	}
 	const [fetchedArchived, setFetchedArchived] = useState<DocumentWithDetail[]>([]);
 	const [archivedLoading, setArchivedLoading] = useState(false);
 	const [archivedError, setArchivedError] = useState<Error | null>(null);
@@ -484,6 +565,8 @@ export default function DocumentationIndex({
 									searching={searching}
 									toggledPaths={expansion[expansionMode]}
 									onToggle={toggleFolder}
+									taskPrefix={taskLabelSource?.prefix}
+									labelTaskId={labelTaskId}
 									indexSearch={location.search}
 									dateFormat={dateFormat}
 									localScopeId={localScopeId}

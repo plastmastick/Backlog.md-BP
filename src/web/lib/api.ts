@@ -154,7 +154,7 @@ export interface ReleaseCreateRequest {
 export type ReleaseGenerationKind = "log" | "checks";
 
 export interface UuidTaskPublicationResult extends Omit<UuidTaskQueueStatus, "busy" | "publicationEnabled"> {
-	published: { uuid: string; id: string }[];
+	published: { uuid: string; id: string; projectKey?: string }[];
 	changedFileCount?: number;
 	localApplied: boolean;
 	warning?: string;

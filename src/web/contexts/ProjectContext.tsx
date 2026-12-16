@@ -63,11 +63,17 @@ export function useBoardProjects(): readonly BoardProject[] {
 		: EMPTY_BOARD_PROJECTS;
 }
 
-export function useBoardTaskLabel(task: Pick<Task, "id" | "filePath" | "projectKey">, isDraft?: boolean): string {
+export function useBoardTaskLabeler() {
 	const projects = useBoardProjects();
-	const code = projects.find(({ key }) => key === task.projectKey)?.code;
-	if (!code || isDraftTaskRecord(task, isDraft) || !isNumericTaskId(task.id)) return task.id;
-	return `${code}-${task.id.replace(/^[a-zA-Z]+-/, "")}`;
+	return (task: Pick<Task, "id" | "filePath" | "projectKey">, isDraft?: boolean): string => {
+		const code = projects.find(({ key }) => key === task.projectKey)?.code;
+		if (!code || isDraftTaskRecord(task, isDraft) || !isNumericTaskId(task.id)) return task.id;
+		return `${code}-${task.id.replace(/^[a-zA-Z]+-/, "")}`;
+	};
+}
+
+export function useBoardTaskLabel(task: Pick<Task, "id" | "filePath" | "projectKey">, isDraft?: boolean): string {
+	return useBoardTaskLabeler()(task, isDraft);
 }
 
 /**

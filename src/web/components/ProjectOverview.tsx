@@ -4,7 +4,8 @@ import { computeProjectOverview, type ProjectOverview as ProjectOverviewModel } 
 import type { Decision } from "../../types";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
-import { useProjectReleases } from "../contexts/WorkspaceContext";
+import { useBoardTaskLabeler } from "../contexts/ProjectContext";
+import { useProjectReleases, useStandaloneLiveBoard } from "../contexts/WorkspaceContext";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { readRememberedTaskLayout, TASK_LAYOUT_PATHS } from "../lib/task-view";
 import { createRecordUrlPath } from "../utils/urlHelpers";
@@ -50,32 +51,38 @@ function ProjectWaitingSection({
 	onReviewDecision: (decision: Decision) => void;
 }) {
 	const { t } = useI18n();
+	const standalone = useStandaloneLiveBoard();
+	const labelTask = useBoardTaskLabeler();
 	const [draftsCollapsed, toggleDraftsCollapsed] = useOverviewDraftsCollapsed();
 
-	const questionRows = (overview?.questionEntries ?? []).map(({ task, question, more }) => (
-		<TaskLink
-			key={task.id}
-			task={task}
-			questionIndex={question.index}
-			className="overview-waiting focus-ring"
-		>
-			<WaitingCells
-				mark={
-					<span aria-label={t("overview.openQuestion")} role="img" className="flex text-you">
-						<OpenQuestionsIcon className="size-3.5" />
-					</span>
-				}
-				id={task.id}
-				title={question.body}
-				more={more}
-				attribution={task.title}
-				dateLabel={t("overview.asked")}
-				date={question.createdDate}
-				dateFormat={dateFormat}
-				action={t("overview.answer")}
-			/>
-		</TaskLink>
-	));
+	const questionRows = (overview?.questionEntries ?? []).map(({ task, question, more }) => {
+		const labelId = standalone ? labelTask(task) : task.id;
+		const maskedCellWrap = labelId !== task.id ? " [&>.overview-id]:whitespace-normal [&>.overview-id]:wrap-anywhere" : "";
+		return (
+			<TaskLink
+				key={task.id}
+				task={task}
+				questionIndex={question.index}
+				className={`overview-waiting focus-ring${maskedCellWrap}`}
+			>
+				<WaitingCells
+					mark={
+						<span aria-label={t("overview.openQuestion")} role="img" className="flex text-you">
+							<OpenQuestionsIcon className="size-3.5" />
+						</span>
+					}
+					id={labelId}
+					title={question.body}
+					more={more}
+					attribution={task.title}
+					dateLabel={t("overview.asked")}
+					date={question.createdDate}
+					dateFormat={dateFormat}
+					action={t("overview.answer")}
+				/>
+			</TaskLink>
+		);
+	});
 
 	const decisionRows = (overview?.proposed ?? []).map((decision) => {
 		const path = createRecordUrlPath(APP_PAGES.decisions.path, decision);
@@ -174,6 +181,7 @@ function ProjectRecentlyCompletedSection({
 	dateFormat?: string;
 }) {
 	const { t } = useI18n();
+	const labelTask = useBoardTaskLabeler();
 	const terminalStatus = overview.workflow.at(-1);
 	const recentlyCompleted = overview.recentlyCompleted ?? [];
 	const boardDoneCount = overview.boardDoneCount ?? 0;
@@ -199,6 +207,7 @@ function ProjectRecentlyCompletedSection({
 						<CompletedTaskRow
 							key={task.id}
 							task={task}
+							labelId={labelTask(task)}
 							workflow={overview.workflow}
 							dateFormat={dateFormat}
 						/>
@@ -254,6 +263,7 @@ export default function ProjectOverview({
 }: ProjectOverviewProps) {
 	const { apiClient, canWrite } = useBrowserAccess();
 	const showReleases = useProjectReleases();
+	const labelTask = useBoardTaskLabeler();
 	const { t } = useI18n();
 	const [overview, setOverview] = useState<ProjectOverviewModel | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -343,12 +353,14 @@ export default function ProjectOverview({
 									heading={t("overview.inProgress")}
 									emptyLabel={t("overview.nothingInProgress")}
 									tasks={overview.inProgress}
+									labelTask={labelTask}
 									workflow={overview.workflow}
 								/>
 								<OverviewTaskColumn
 									heading={t("overview.upNext")}
 									emptyLabel={t("overview.noTasksUpNext")}
 									tasks={overview.upNext}
+									labelTask={labelTask}
 									totalCount={overview.upNextTotal}
 									moreTo={`${tasksPath}?ready=true`}
 									workflow={overview.workflow}

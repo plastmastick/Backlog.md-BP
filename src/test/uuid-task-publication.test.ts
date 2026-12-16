@@ -24,10 +24,14 @@ function markdown(id: string, title: string): string {
 	return `---\nid: ${id}\ntitle: ${title}\nstatus: In Progress\ncreated_date: 2026-12-11\ntask_author: '@demo'\ncustom: {sample: true}\n---\n\n## Description\nKeep this text.\n`;
 }
 
-async function card(root: string, title: string): Promise<string> {
+async function card(root: string, title: string, projectKey?: string): Promise<string> {
 	const uuid = `TASK-${randomUUID()}`;
 	await mkdir(join(root, queue), { recursive: true });
-	await writeFile(join(root, queue, `${uuid}.md`), markdown(uuid, title));
+	const text = markdown(uuid, title);
+	await writeFile(
+		join(root, queue, `${uuid}.md`),
+		projectKey ? text.replace("task_author:", `project_key: ${projectKey}\ntask_author:`) : text,
+	);
 	return uuid;
 }
 
@@ -96,7 +100,10 @@ describe("UUID publication against an isolated Git remote", () => {
 			expect(await Bun.file(join(first, ".git", "backlog-uuid-publication.json")).exists()).toBe(false);
 		}
 		await writeFile(path, original.replace("task_author:", "project_key: alpha\ntask_author:"));
-		expect(await publisher.publish()).toMatchObject({ localApplied: true, published: [{ uuid, id: "TASK-2" }] });
+		expect(await publisher.publish()).toMatchObject({
+			localApplied: true,
+			published: [{ uuid, id: "TASK-2", projectKey: "alpha" }],
+		});
 		const numberedPath = "backlog/tasks/task-2 - Legacy-queued-card.md";
 		const published = git(remote, "show", `main:${numberedPath}`);
 		expect(parseMarkdown(published).frontmatter).toMatchObject({ id: "TASK-2", project_key: "alpha" });
@@ -562,14 +569,14 @@ describe("UUID publication against an isolated Git remote", () => {
 	}, 45_000);
 
 	it("does not replace a candidate while an earlier push might still complete", async () => {
-		const uuid = await card(first, "Unknown push");
+		const uuid = await card(first, "Unknown push", "sample");
 		const prePush = join(first, ".git", "hooks", "pre-push");
 		await hook(prePush, "exit 1");
 		const publisher = new UuidTaskPublisher(first);
 		const old = git(remote, "rev-parse", "main").trim();
 		await expect(publisher.publish()).rejects.toMatchObject({ code: "uuid_push_unknown" });
 		const checked = await publisher.recover();
-		expect(checked).toMatchObject({ recovery: "unknown", pendingCount: 1 });
+		expect(checked).toMatchObject({ recovery: "unknown", pendingCount: 1, published: [] });
 		const sha = checked.retryCandidate;
 		if (!sha) throw new Error("Missing saved candidate");
 		await expect(publisher.retry(old)).rejects.toMatchObject({ status: 409 });
@@ -585,7 +592,11 @@ describe("UUID publication against an isolated Git remote", () => {
 		expect(git(remote, "rev-parse", "main").trim()).toBe(old);
 		await safeCleanup(reservation);
 		const result = await publisher.retry(sha);
-		expect(result).toMatchObject({ recovery: "none", localApplied: true, published: [{ uuid, id: "TASK-2" }] });
+		expect(result).toMatchObject({
+			recovery: "none",
+			localApplied: true,
+			published: [{ uuid, id: "TASK-2", projectKey: "sample" }],
+		});
 		expect(git(remote, "rev-parse", "main").trim()).toBe(sha);
 		expect(git(remote, "rev-list", "--count", "main").trim()).toBe("2");
 	}, 30_000);
@@ -614,17 +625,25 @@ describe("UUID publication against an isolated Git remote", () => {
 	}, 30_000);
 
 	it("recovers after a confirmed push without resending and retains a changed UUID file", async () => {
-		const uuid = await card(first, "Recovery");
+		const uuid = await card(first, "Recovery", "sample");
 		await hook(
 			join(first, ".git", "hooks", "pre-push"),
 			[`printf '\\nLocal edit during push.\\n' >> ${queue}/${uuid}.md`, "touch .git/MERGE_HEAD"].join("\n"),
 		);
 		const publisher = new UuidTaskPublisher(first);
 		const sent = await publisher.publish();
-		expect(sent).toMatchObject({ recovery: "local_apply_required", localApplied: false, pendingCount: 0 });
+		const published = [{ uuid, id: "TASK-2", projectKey: "sample" }];
+		expect(sent).toMatchObject({ recovery: "local_apply_required", localApplied: false, pendingCount: 0, published });
 		const tip = git(remote, "rev-parse", "main").trim();
-		await safeCleanup(join(first, ".git", "MERGE_HEAD"));
+		const queued = join(first, queue, `${uuid}.md`);
+		await writeFile(queued, (await readFile(queued, "utf8")).replace("project_key: sample", "project_key: edited"));
 		const restarted = new UuidTaskPublisher(first);
+		expect(await restarted.recover()).toMatchObject({
+			recovery: "local_apply_required",
+			localApplied: false,
+			published,
+		});
+		await safeCleanup(join(first, ".git", "MERGE_HEAD"));
 		await expect(restarted.publish()).rejects.toMatchObject({ status: 409 });
 		await expect(restarted.retry("0".repeat(40))).rejects.toMatchObject({ status: 409 });
 		const result = await restarted.recover();
@@ -632,11 +651,13 @@ describe("UUID publication against an isolated Git remote", () => {
 			recovery: "none",
 			pendingCount: 0,
 			localApplied: true,
-			published: [{ uuid, id: "TASK-2" }],
+			published,
 		});
 		const restored = `${queue}/recovery/${tip}/${uuid}.md`;
 		expect(result.recoveredFiles).toEqual([{ path: restored, id: "TASK-2" }]);
-		expect((await readFile(join(first, restored), "utf8")).trimEnd()).toEndWith("Local edit during push.");
+		const restoredText = await readFile(join(first, restored), "utf8");
+		expect(restoredText.trimEnd()).toEndWith("Local edit during push.");
+		expect(parseMarkdown(restoredText).frontmatter.project_key).toBe("edited");
 		expect(git(remote, "rev-parse", "main").trim()).toBe(tip);
 	}, 30_000);
 
@@ -668,11 +689,13 @@ describe("UUID publication against an isolated Git remote", () => {
 		await mkdir(dirname(destination), { recursive: true });
 		await rename(file, destination);
 		const restarted = new UuidTaskPublisher(first);
-		expect(await restarted.recover()).toMatchObject({
+		const result = await restarted.recover();
+		expect(result).toMatchObject({
 			localApplied: true,
 			recovery: "none",
 			recoveredFiles: [{ path, id: "TASK-2" }],
 		});
+		expect(result.published).toStrictEqual([{ uuid, id: "TASK-2" }]);
 		expect(await readdir(dirname(destination))).toEqual([`${uuid}.md`]);
 		expect((await readFile(destination, "utf8")).trimEnd()).toEndWith("Keep this edit.");
 		expect(git(remote, "rev-parse", "main").trim()).toBe(sha);

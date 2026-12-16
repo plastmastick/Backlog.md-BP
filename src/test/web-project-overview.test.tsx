@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Core } from "../core/backlog.ts";
 import { firstSummaryLine } from "../core/overview.ts";
+import type { WorkspaceProjectData } from "../core/workspace.ts";
 import { BacklogServer } from "../server/index.ts";
 import type { Decision, Task } from "../types/index.ts";
 import Layout from "../web/components/Layout.tsx";
@@ -17,6 +18,7 @@ import { I18nProvider } from "../web/contexts/I18nContext.tsx";
 import { ProjectProvider } from "../web/contexts/ProjectContext.tsx";
 import { TaskIdIndexProvider } from "../web/contexts/TaskIdIndexContext.tsx";
 import { ThemeProvider } from "../web/contexts/ThemeContext.tsx";
+import { WorkspaceProvider } from "../web/contexts/WorkspaceContext.tsx";
 import { createTestDirOutsideRepository, safeCleanup } from "./test-utils.ts";
 
 let projectRoot = "";
@@ -70,13 +72,17 @@ async function waitFor(predicate: () => boolean, label: string) {
 async function setupOverviewServerFixture(): Promise<void> {
 	projectRoot = await createTestDirOutsideRepository("project-overview");
 	await mkdir(join(projectRoot, "backlog"), { recursive: true });
-	await writeFile(join(projectRoot, "backlog", "config.yml"), "project_name: Overview QA\nfilesystem_only: true\n");
+	await writeFile(
+		join(projectRoot, "backlog", "config.yml"),
+		"project_name: Overview QA\nfilesystem_only: true\nboard_projects: [{key: sample, name: Sample, code: LONGSAMPLEPROJECTCODE}]\n",
+	);
 	const core = new Core(projectRoot, { enableWatchers: false });
 
 	const active = await core.createTaskFromInput(
 		{
 			title: "Implement regional failover",
 			status: "In Progress",
+			projectKey: "sample",
 			assignee: ["@alex"],
 			acceptanceCriteria: [
 				{ text: "Detect region outage", checked: true },
@@ -92,13 +98,14 @@ async function setupOverviewServerFixture(): Promise<void> {
 	);
 
 	for (let index = 1; index <= 6; index++) {
-		await core.createTaskFromInput({ title: `Ready queue item ${index}`, status: "To Do" }, false);
+		await core.createTaskFromInput({ title: `Ready queue item ${index}`, status: "To Do", projectKey: "sample" }, false);
 	}
 
 	const olderDone = await core.createTaskFromInput(
 		{
 			title: "Older completed migration",
 			status: "Done",
+			parentTaskId: active.task.id,
 			finalSummary: "- Migrated **legacy** schema\n- Extra detail line",
 		},
 		false,
@@ -113,6 +120,7 @@ async function setupOverviewServerFixture(): Promise<void> {
 		{
 			title: "Latest completed rollout",
 			status: "Done",
+			projectKey: "sample",
 			finalSummary: "## Shipped `label-based` document filters",
 		},
 		false,
@@ -161,25 +169,9 @@ it("strips Markdown list, heading, and inline emphasis markers from firstSummary
 	expect(firstSummaryLine("   ")).toBe("");
 });
 
-it("serves standalone /api/overview, navigates to Overview on BrandMark click, toggles waiting drafts, and reviews decisions inline", async () => {
-	await setupOverviewServerFixture();
-	const origin = `http://127.0.0.1:${server!.getPort()}`;
-
-	const overviewRes = await fetch(`${origin}/api/overview?records=true`);
-	expect(overviewRes.status).toBe(200);
-	const overviewJson = (await overviewRes.json()) as {
-		config: Parameters<typeof ProjectProvider>[0]["config"];
-		openTasks: number;
-		tasks: Task[];
-		decisions: Decision[];
-		drafts: Array<{ id: string; title: string }>;
-	};
-	expect(overviewJson.openTasks).toBe(7);
-	expect(overviewJson.drafts).toHaveLength(2);
-	expect(overviewJson.decisions.map((item) => item.status)).toEqual(["proposed"]);
-
+function setupOverviewDom(url: string) {
 	const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
-		url: `${origin}/board`,
+		url,
 		pretendToBeVisual: true,
 	});
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -209,6 +201,27 @@ it("serves standalone /api/overview, navigates to Overview on BrandMark click, t
 			dispatchEvent: () => false,
 		}) as MediaQueryList;
 	dom.window.scrollTo = () => {};
+	return dom;
+}
+
+it("serves standalone /api/overview, navigates to Overview on BrandMark click, toggles waiting drafts, and reviews decisions inline", async () => {
+	await setupOverviewServerFixture();
+	const origin = `http://127.0.0.1:${server!.getPort()}`;
+
+	const overviewRes = await fetch(`${origin}/api/overview?records=true`);
+	expect(overviewRes.status).toBe(200);
+	const overviewJson = (await overviewRes.json()) as {
+		config: Parameters<typeof ProjectProvider>[0]["config"];
+		openTasks: number;
+		tasks: Task[];
+		decisions: Decision[];
+		drafts: Array<{ id: string; title: string }>;
+	};
+	expect(overviewJson.openTasks).toBe(7);
+	expect(overviewJson.drafts).toHaveLength(2);
+	expect(overviewJson.decisions.map((item) => item.status)).toEqual(["proposed"]);
+
+	const dom = setupOverviewDom(`${origin}/board`);
 
 	globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 		const resolved =
@@ -330,6 +343,19 @@ it("serves standalone /api/overview, navigates to Overview on BrandMark click, t
 
 	// In progress, Up next (+1 more ready link), Recently completed (ordered by recency with clean summary preview), and header actions.
 	expect(container.querySelector('a[href="/board?ready=true"]')?.textContent).toBe("+1 more");
+	const taskRow = (selector: string, title: string) => {
+		const task = overviewJson.tasks.find((candidate) => candidate.title === title)!;
+		const row = [...container.querySelectorAll<HTMLAnchorElement>(selector)].find((link) => link.textContent?.includes(title));
+		const label = row?.querySelector(".overview-task-id--masked");
+		expect(label?.textContent).toBe(`LONGSAMPLEPROJECTCODE-${task.id.split("-")[1]}`);
+		expect(label?.classList.contains("truncate")).toBe(false);
+		expect(row?.getAttribute("href")).toStartWith(`/board/${task.id}/`);
+		return task;
+	};
+	taskRow(".overview-task", "Implement regional failover");
+	taskRow(".overview-task", "Ready queue item 1");
+	const completedChild = taskRow(".overview-completed", "Older completed migration");
+	expect(completedChild.id).toContain(".");
 	const completedRows = [...container.querySelectorAll(".overview-completed")].map((row) => row.textContent ?? "");
 	expect(completedRows).toHaveLength(2);
 	expect(completedRows[0]).toContain("Latest completed rollout");
@@ -368,4 +394,89 @@ it("serves standalone /api/overview, navigates to Overview on BrandMark click, t
 		"accepted decision to leave Waiting for you",
 	);
 	expect(refreshCalls).toBe(1);
+});
+
+it.each([
+	{ mode: "standalone", projectId: undefined, knownLabel: "LONGSAMPLEPROJECTCODE-31" },
+	{ mode: "selected workspace project", projectId: "sample-checkout", knownLabel: "TASK-31" },
+])("shows the correct task ID in each open question row in $mode mode", async ({ projectId, knownLabel }) => {
+	const projectBase = projectId ? `/projects/${projectId}` : "";
+	const dom = setupOverviewDom(`http://localhost${projectBase}/`);
+	const cases = [
+		{ id: "TASK-31", projectKey: "sample", body: "Which sample color?", index: 2, label: knownLabel },
+		{ id: "TASK-32", projectKey: undefined, body: "Which sample shape?", index: 1, label: "TASK-32" },
+		{ id: "TASK-33", projectKey: "unlisted", body: "Which sample size?", index: 1, label: "TASK-33" },
+	];
+	const createdDate = "2026-01-15T10:00:00.000Z";
+	const data: WorkspaceProjectData = {
+		config: {
+			projectName: "Sample questions",
+			statuses: ["To Do", "In Progress", "Done"],
+			labels: [],
+			dateFormat: "yyyy-mm-dd",
+			boardProjects: [{ key: "sample", name: "Sample", code: "LONGSAMPLEPROJECTCODE" }],
+		},
+		openTasks: 3,
+		statusCounts: [["In Progress", 3]],
+		branch: null,
+		decisions: [],
+		drafts: [],
+		tasks: cases.map(({ id, projectKey, body, index }) => ({
+			id,
+			projectKey,
+			title: "Sample task",
+			status: "In Progress",
+			createdDate,
+			assignee: [],
+			labels: [],
+			dependencies: [],
+			isReady: false,
+			isBlocked: false,
+			questions: [
+				...(index === 2
+					? [{ index: 1, body: "Which sample material?", createdDate, answer: { body: "Paper", createdDate } }]
+					: []),
+				{ index, body, createdDate },
+			],
+		})),
+	};
+	globalThis.fetch = (async (input: RequestInfo | URL) => {
+		const url = new URL(String(input), dom.window.location.origin);
+		if (url.pathname === "/api/releases") return Response.json([]);
+		expect(`${url.pathname}${url.search}`).toBe(`${projectBase}/api/overview?records=true`);
+		return Response.json(data);
+	}) as typeof fetch;
+
+	const container = dom.window.document.getElementById("root")!;
+	activeRoot = createRoot(container);
+	const page = (
+		<BrowserRouter basename={projectBase || "/"} useTransitions={false}>
+			<I18nProvider>
+				<BrowserAccessProvider projectId={projectId}>
+					<ProjectProvider config={data.config}>
+						<ProjectOverview refreshVersion={0} onNewTask={() => {}} onRefreshData={async () => {}} />
+					</ProjectProvider>
+				</BrowserAccessProvider>
+			</I18nProvider>
+		</BrowserRouter>
+	);
+	await act(async () => {
+		activeRoot?.render(
+			projectId ? <WorkspaceProvider projects={[]} selectedId={projectId}>{page}</WorkspaceProvider> : page,
+		);
+	});
+	const questionRows = () => [...container.querySelectorAll<HTMLAnchorElement>("a.overview-waiting")];
+	await waitFor(() => questionRows().length === cases.length, "open question rows to render");
+	for (const { id, body, index, label } of cases) {
+		const row = questionRows().find((candidate) => candidate.querySelector(".overview-title-text")?.textContent === body);
+		expect(row?.querySelector(".overview-id")?.textContent).toBe(label);
+		expect(row?.getAttribute("href")).toBe(`${projectBase}/board/${id}/sample-task#q${index}`);
+	}
+	const secondQuestion = container.querySelector<HTMLAnchorElement>('a.overview-waiting[href$="#q2"]')!;
+	await act(async () => {
+		secondQuestion.click();
+	});
+	expect(dom.window.location.pathname).toBe(projectBase || "/");
+	expect(dom.window.location.search).toBe("?task=TASK-31");
+	expect(dom.window.location.hash).toBe("#q2");
 });

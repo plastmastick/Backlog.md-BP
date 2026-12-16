@@ -8,6 +8,7 @@ import { AppContent } from "../web/App";
 import UuidTaskControls from "../web/components/UuidTaskControls";
 import { BrowserAccessProvider } from "../web/contexts/BrowserAccessContext";
 import { I18nProvider } from "../web/contexts/I18nContext";
+import { ProjectProvider } from "../web/contexts/ProjectContext";
 import { ThemeProvider } from "../web/contexts/ThemeContext";
 import type { UuidTaskPublicationResult, UuidTaskQueueStatus } from "../web/lib/api";
 import { setNativeInputValue } from "./react-dom-input";
@@ -24,6 +25,7 @@ const createLabel = "Новая задача с UUID";
 const publishLabel = "Зафиксировать задачи";
 const refreshLabel = "Обновить данные";
 const candidate = "a".repeat(40);
+const uuid = "TASK-00000000-0000-4000-8000-000000000001";
 const projectId = "example-project";
 const scope = `/projects/${projectId}`;
 const uuidEndpoint = `${scope}/api/uuid-tasks`;
@@ -34,6 +36,7 @@ const config = {
 	labels: [],
 	dateFormat: "yyyy-mm-dd",
 } satisfies BacklogConfig;
+const labelConfig = { ...config, boardProjects: [{ key: "sample", name: "Sample", code: "SMP" }] };
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
 
@@ -94,7 +97,9 @@ describe("UUID board flow", () => {
 		return act(async () => {
 			root.render(
 				<BrowserAccessProvider projectId={projectId}>
-					<I18nProvider initialPreference="ru"><UuidTaskControls onNewUuidTask={onNew} queueRevision={queueRevision} onLocalApplied={onLocalApplied} /></I18nProvider>
+					<ProjectProvider config={labelConfig}>
+						<I18nProvider initialPreference="ru"><UuidTaskControls onNewUuidTask={onNew} queueRevision={queueRevision} onLocalApplied={onLocalApplied} /></I18nProvider>
+					</ProjectProvider>
 				</BrowserAccessProvider>,
 			);
 		});
@@ -485,6 +490,8 @@ describe("UUID board flow", () => {
 		await click(publishLabel);
 		expect(onLocalApplied).toHaveBeenCalledTimes(1);
 		expect(button(`${publishLabel} (0)`).disabled).toBe(true);
+		expect(document.body.textContent).toContain("Опубликовано файлов: 1");
+		expect(document.body.textContent).not.toContain("Опубликованы:");
 	});
 
 	it("blocks a duplicate publish, checks a lost response and sends only the recovered candidate SHA", async () => {
@@ -505,7 +512,7 @@ describe("UUID board flow", () => {
 			status = { ...empty, recoveredFiles };
 			return Response.json({
 				...status,
-				published: [{ uuid: "TEMP", id: "TASK-1" }],
+				published: [{ uuid, id: "TASK-1", projectKey: "sample" }],
 				localApplied: true,
 			} satisfies UuidTaskPublicationResult);
 		};
@@ -519,21 +526,45 @@ describe("UUID board flow", () => {
 		expect(document.querySelector("[role=alert]")?.textContent).toContain("Ответ операции не получен");
 		expect(namedButton("Повторить отправку этой партии")).toBeUndefined();
 		await click("Повторить проверку");
+		expect(button("Повторить отправку этой партии").disabled).toBe(false);
+		expect(document.body.textContent).toContain("Исход отправки не подтверждён. Сначала повторите проверку.");
+		expect(document.body.textContent).not.toContain("Опубликованы:");
+		expect(document.body.textContent).not.toContain("Опубликовано файлов:");
+		expect(onLocalApplied).not.toHaveBeenCalled();
 		await click("Повторить отправку этой партии");
 		expect(posts().slice(1).map(({ path, init }) => [path, init?.body])).toEqual([
 			[`${uuidEndpoint}/recover`, undefined],
 			[`${uuidEndpoint}/retry`, JSON.stringify({ expectedCandidate: candidate })],
 		]);
 		expect(onLocalApplied).toHaveBeenCalledTimes(1);
-		expect(document.body.textContent).toContain("Опубликованы: TASK-1");
+		expect(document.body.textContent).toContain("Опубликованы: SMP-1");
 		expect(document.body.textContent).toContain("backlog/task-uuid/recovery/card.md (TASK-1)");
 	});
 
 	it("allows recovery at zero after a confirmed push without local application", async () => {
 		status = { ...empty, recovery: "local_apply_required" };
+		respond = (path) => {
+			if (path !== `${uuidEndpoint}/recover`) throw new Error(`Unexpected request: ${path}`);
+			return Response.json({
+				...status,
+				published: [
+					{ uuid, id: "TASK-007", projectKey: "sample" },
+					{ uuid: "TASK-00000000-0000-4000-8000-000000000002", id: "TASK-8" },
+					{ uuid: "TASK-00000000-0000-4000-8000-000000000003", id: "TASK-9", projectKey: "unknown" },
+				],
+				localApplied: false,
+				changedFileCount: 2,
+				warning: "Sample local apply warning.",
+			} satisfies UuidTaskPublicationResult);
+		};
 		await renderControls();
 		expect(button(`${publishLabel} (0)`).disabled).toBe(true);
 		expect(button("Повторить проверку").disabled).toBe(false);
+		await click("Повторить проверку");
 		expect(document.body.textContent).toContain("локальное обновление не завершено");
+		expect(document.body.textContent).toContain("Sample local apply warning.");
+		expect(document.body.textContent).toContain("Опубликованы: SMP-007, TASK-8, TASK-9");
+		expect(document.body.textContent).toContain("Опубликовано файлов: 2");
+		expect(onLocalApplied).not.toHaveBeenCalled();
 	});
 });

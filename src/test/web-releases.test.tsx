@@ -11,7 +11,10 @@ import { ThemeProvider } from "../web/contexts/ThemeContext";
 import { WorkspaceProvider } from "../web/contexts/WorkspaceContext";
 import { setNativeInputValue } from "./react-dom-input";
 
-const config = { projectName: "Example board", statuses: ["To Do", "Done"], dateFormat: "yyyy-mm-dd", labels: [] };
+const config = {
+	projectName: "Example board", statuses: ["To Do", "Done"], dateFormat: "yyyy-mm-dd", labels: [],
+	boardProjects: [{ key: "sample", name: "Sample", code: "SMP" }],
+};
 const base: Release = {
 	id: "REL-1",
 	project: "demo-service",
@@ -26,8 +29,8 @@ const base: Release = {
 	log: null,
 	checks: null,
 };
-const primary = { id: "TASK-1", title: "Sample checkout", status: "To Do" };
-const archived = { id: "TASK-2", title: "Archived receipt", status: "Done" };
+const primary = { id: "TASK-1", title: "Sample checkout", status: "To Do", projectKey: "sample" };
+const archived = { id: "TASK-2", title: "Archived receipt", status: "Done", projectKey: "sample" };
 const invalidMessage = "В заявке не указан демонстрационный проект";
 const log = "Прошу выполнить релиз demo-service\nhttps://example.test/deploy/1\n\nЗадачи\nDEMO-17 Проверить корзину";
 const checks = "TASK-1\nОткройте корзину.\n\nTASK-2\nПроверьте чек.";
@@ -186,7 +189,7 @@ it("keeps form data, the search and URL when switching to Russian; reload preser
 	expect(document.querySelector('input[name="project"]')).toBe(project);
 	expect(project.value).toBe("Sample actual input");
 	expect(filter.value).toBe(primary.id);
-	expect(text(primary.title)).toBe(true);
+	expect(text(`SMP-1 ${primary.title}`)).toBe(true);
 	expect(text(archived.title)).toBe(false);
 	expect(document.querySelector("output")?.getAttribute("data-route")).toBe(path);
 	expect(localStorage.getItem("backlog-locale")).toBe("ru");
@@ -337,7 +340,7 @@ it("preserves create inputs on validation and API failure, adds a published task
 	const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
 	await act(async () => setNativeInputValue(search, "sample checkout"));
 	expect(text("Archived receipt")).toBe(false);
-	await checkTask(primary.id);
+	await checkTask("SMP-1");
 	await click("Создать релиз");
 	expect(text("Фронт, строка 1:")).toBe(true);
 	expect(inputs).toHaveLength(0);
@@ -356,13 +359,14 @@ it("preserves create inputs on validation and API failure, adds a published task
 		taskIds: [primary.id],
 	});
 	expect(document.querySelector("h1")?.textContent).toBe(base.project);
-	expect(text("Sample checkoutTo Do")).toBe(true);
+	expect(text("TASK-1Sample checkoutTo Do")).toBe(true);
 	expect(text("demo-api 3.0 (откат 2.8)")).toBe(true);
 	await click("Добавить задачи");
 	expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
-	await checkTask(archived.id);
+	await checkTask("SMP-2");
+	expect(text("Выбраны: TASK-2")).toBe(true);
 	await click("Добавить выбранные");
-	expect(text("Archived receiptDone")).toBe(true);
+	expect(text("TASK-2Archived receiptDone")).toBe(true);
 	detail = {
 		...detail,
 		members: [...detail.members, { id: externalTask.id, isTopLevel: true }],

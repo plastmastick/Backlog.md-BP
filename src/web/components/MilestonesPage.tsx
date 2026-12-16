@@ -5,6 +5,7 @@ import { createTaskSearchIndex } from "../../utils/task-search";
 import { isTerminalStatus } from "../../utils/terminal-status.ts";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabeler } from "../contexts/ProjectContext";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import {
 	buildMilestoneBuckets,
@@ -180,7 +181,12 @@ export default function MilestonesPage({
 	}, [milestoneEntities, removingBucket]);
 	// IDs are drawn in the mono face, so a width in ch of the longest ID lines up the titles of every group, as in the
 	// Tasks list.
-	const idWidth = `${Math.max(0, ...visibleBuckets.flatMap((bucket) => bucket.tasks.map((task) => task.id.length)))}ch`;
+	const labelTask = useBoardTaskLabeler();
+	let longestLabel = 0;
+	for (const bucket of visibleBuckets) {
+		for (const task of bucket.tasks) longestLabel = Math.max(longestLabel, labelTask(task).length);
+	}
+	const idWidth = `${longestLabel}ch`;
 
 	// Tasks still to do first, then the newest first.
 	const sortForGroup = (bucketTasks: Task[]) => {
@@ -380,6 +386,7 @@ export default function MilestonesPage({
 		<MilestoneTaskRow
 			key={task.id}
 			task={task}
+			taskLabel={labelTask(task)}
 			statuses={statuses}
 			priorities={priorities}
 			idWidth={idWidth}
