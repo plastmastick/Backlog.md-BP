@@ -3231,6 +3231,7 @@ ${description || `Milestone: ${title}`}`,
 			config.prefixes = { task: taskPrefix };
 		}
 		config.backlogDirectory = readString("backlog_directory");
+		const webHideDraftActions = parsedMap.get("web_hide_draft_actions");
 
 		return {
 			projectName: config.projectName || (config.projects?.length ? basename(this.projectRoot) : ""),
@@ -3252,6 +3253,7 @@ ${description || `Milestone: ${title}`}`,
 			maxColumnWidth: config.maxColumnWidth,
 			defaultEditor: config.defaultEditor,
 			autoOpenBrowser: config.autoOpenBrowser,
+			...(typeof webHideDraftActions === "boolean" ? { webHideDraftActions } : {}),
 			hideEmptyColumns: config.hideEmptyColumns,
 			defaultPort: config.defaultPort,
 			browserHostname: config.browserHostname,

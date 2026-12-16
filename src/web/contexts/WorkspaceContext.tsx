@@ -26,6 +26,9 @@ export function useStandaloneLiveBoard() {
 	return canWrite && !workspace && !projectId && !workspaceRecords;
 }
 
+export const HideDraftActionsContext = createContext(false);
+export const useHideDraftActions = () => useContext(HideDraftActionsContext);
+
 export const useProjectReleases = useStandaloneLiveBoard;
 
 export function useLiveProject() {

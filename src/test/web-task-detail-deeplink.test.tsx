@@ -85,6 +85,7 @@ let activeDom: JSDOM | null = null;
 let participantDirectory: string[] | null = [];
 let boardProjects: BoardProject[] | undefined;
 let taskTypeColors: Record<string, string> | undefined;
+let webHideDraftActions: boolean | undefined;
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -388,7 +389,7 @@ const resolveMockResponse = async (url: URL): Promise<Response> => {
 			return json(["To Do", "In Progress", "Done"]);
 		}
 		if (url.pathname === "/api/config") {
-			return json({ ...defaultConfig, boardProjects, taskTypeColors });
+			return json({ ...defaultConfig, boardProjects, taskTypeColors, webHideDraftActions });
 		}
 		if (url.pathname === "/api/search") {
 			return json(
@@ -437,7 +438,7 @@ const installFetchMock = () => {
 	}) as typeof fetch;
 };
 
-const setupDom = (path: string) => {
+const setupDom = (path: string, narrow = false) => {
 	activeDom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
 		url: `http://localhost${path}`,
 		pretendToBeVisual: true,
@@ -455,10 +456,10 @@ const setupDom = (path: string) => {
 	globalThis.Node = activeDom.window.Node;
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-	window.matchMedia = () =>
+	window.matchMedia = (media) =>
 		({
-			matches: false,
-			media: "",
+			matches: narrow && media === "(width < 64rem)",
+			media,
 			onchange: null,
 			addListener: () => {},
 			removeListener: () => {},
@@ -468,6 +469,14 @@ const setupDom = (path: string) => {
 		}) as MediaQueryList;
 	window.scrollTo = () => {};
 	window.confirm = () => true;
+	if (narrow) {
+		activeDom.window.HTMLDialogElement.prototype.showModal ??= function () {
+			this.open = true;
+		};
+		activeDom.window.HTMLDialogElement.prototype.close ??= function () {
+			this.open = false;
+		};
+	}
 
 	const elementPrototype = window.HTMLElement.prototype as unknown as {
 		attachEvent?: () => void;
@@ -483,16 +492,18 @@ const renderApp = async (
 	options: {
 		afterInitialStatus?: (container: HTMLElement) => void | Promise<void>;
 		beforeInitialStatus?: (container: HTMLElement) => void | Promise<void>;
+		manualConfig?: boolean;
 		manualDuplicatePlan?: boolean;
+		narrow?: boolean;
 		operationRef?: { current?: FetchOperation };
 		workspace?: boolean;
 	} = {},
 ): Promise<HTMLElement> => {
-	setupDom(path);
+	setupDom(path, options.narrow);
 	const requestedUrl = new URL(path, window.location.origin);
 	const pathname = requestedUrl.pathname;
 	const base = pathname.startsWith("/projects/sample/") ? "/projects/sample" : "";
-	const routeMatch = pathname.match(/^\/(?:tasks|board)\/([^/]+)(?:\/[^/]+)?$/);
+	const routeMatch = pathname.slice(base.length).match(/^\/(?:tasks|board)\/([^/]+)(?:\/[^/]+)?$/);
 	const routeId = routeMatch?.[1]
 		? decodeURIComponent(routeMatch[1])
 		: requestedUrl.searchParams.get("task") || requestedUrl.searchParams.get("highlight")?.trim() || null;
@@ -500,12 +511,13 @@ const renderApp = async (
 	const operation = new FetchOperation(`render ${path}`, [
 		expectFetch("initial status", `${base}/api/status`),
 		expectFetch("initial search", `${base}/api/search`),
+		...(options.manualConfig ? [expectFetch("initial config", `${base}/api/config`, { manual: true, settleOn: "response" })] : []),
 		...(path === "/users" && !options.workspace ? [expectFetch("participant roles", "/api/participant-roles")] : []),
 		...(options.manualDuplicatePlan
 			? [expectFetch("initial duplicate plan", "/api/tasks/duplicates", { manual: true })]
 			: []),
 		...(routeId && isValidTaskId(routeId)
-			? [expectFetch("routed task", `/api/task/${encodeURIComponent(routeId)}`)]
+			? [expectFetch("routed task", `${base}/api/task/${encodeURIComponent(routeId)}`)]
 			: []),
 	]);
 	if (options.operationRef) options.operationRef.current = operation;
@@ -515,7 +527,11 @@ const renderApp = async (
 	await act(async () => {
 		activeRoot?.render(
 			<StrictMode>
-				{options.workspace ? <WorkspaceProvider projects={[]} selectedId={base ? "sample" : undefined}><App /></WorkspaceProvider> : <App />}
+				{options.workspace ? (
+					<WorkspaceProvider projects={base ? [{ id: "sample", name: "Sample project", path: "/tmp/sample" }] : []} selectedId={base ? "sample" : undefined}>
+						<App />
+					</WorkspaceProvider>
+				) : <App />}
 			</StrictMode>,
 		);
 		await Promise.resolve();
@@ -653,6 +669,13 @@ const travel = async (direction: "back" | "forward", expectations: FetchExpectat
 // The same task detail article is presented in the panel and on its dedicated page.
 const taskPageOf = (container: HTMLElement) => container.querySelector<HTMLElement>("article");
 
+const taskMenuItems = async (container: HTMLElement) => {
+	const menu = container.querySelector('button[aria-label="More actions"]');
+	if (!menu) throw new Error("Missing task menu");
+	if (menu.getAttribute("aria-expanded") !== "true") await click(menu);
+	return [...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim());
+};
+
 const roleChipInput = (container: HTMLElement, field: string) => {
 	const input = taskPageOf(container)?.querySelector<HTMLInputElement>(`#chip-input-${field}`);
 	if (!input) throw new Error(`Missing role chip input: ${field}`);
@@ -725,6 +748,7 @@ afterEach(async () => {
 	participantDirectory = [];
 	boardProjects = undefined;
 	taskTypeColors = undefined;
+	webHideDraftActions = undefined;
 	const fetchErrors: Error[] = [];
 	controlledTimerCleanup?.();
 	for (const cleanup of historyWaitCleanups) cleanup();
@@ -760,6 +784,145 @@ afterEach(async () => {
 });
 
 describe("task detail routes", () => {
+	it.each(["true", "false", "absent", "error"] as const)(
+		"waits for the initial config before offering draft controls on a task deep-link (%s)",
+		async (result) => {
+			const request: { current?: FetchOperation } = {};
+			const container = await renderApp("/tasks/BACK-101", { manualConfig: true, operationRef: request });
+			const operation = request.current!;
+			const configCall = operation.calls.find(({ label }) => label === "initial config");
+			const config = result === "true" || result === "false"
+				? { ...defaultConfig, webHideDraftActions: result === "true" }
+				: defaultConfig;
+			const assertControls = async (visible: boolean) => {
+				expect(container.querySelector('nav a[href="/"]')).not.toBeNull();
+				expect(container.querySelector('nav a[href="/statistics"]')).not.toBeNull();
+				expect(container.querySelector('nav a[href="/tasks"]')?.textContent).toContain("Tasks");
+				expect(taskPageOf(container)?.textContent).toContain(tasks[0]!.title);
+				const actions = await taskMenuItems(container);
+				expect(actions).toContain("Task history");
+				expect(actions).toContain("Archive");
+				expect(actions.includes("Demote to draft")).toBe(visible);
+				expect(Boolean(container.querySelector('nav a[href="/drafts"]'))).toBe(visible);
+			};
+
+			try {
+				expect(configCall?.settled).toBe(false);
+				await assertControls(false);
+			} finally {
+				await act(async () => {
+					operation.respond("initial config", result === "error" ? json({ error: "Unavailable" }, 503) : json(config));
+					await operation.settle("initial config");
+				});
+			}
+			if (result === "error") expect(container.textContent).toContain("Failed to load tasks");
+			else expect(document.title).toContain(defaultConfig.projectName);
+			await assertControls(result === "false" || result === "absent");
+		},
+	);
+
+	it.each([false, true])("keeps known draft visibility %s while a config refresh is pending or fails", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/tasks/BACK-101");
+		const socket = getAppDataWebSocket();
+		const assertVisibility = async () => {
+			expect(Boolean(container.querySelector('nav a[href="/drafts"]'))).toBe(!hidden);
+			expect((await taskMenuItems(container)).includes("Demote to draft")).toBe(!hidden);
+		};
+		await assertVisibility();
+
+		const refresh = new FetchOperation("delayed config refresh", [
+			expectFetch("refresh config", "/api/config", { manual: true, settleOn: "response" }),
+			expectFetch("refresh search", "/api/search"),
+		]);
+		await act(async () => socket.deliver("config-updated"));
+		try {
+			expect(refresh.calls.find(({ label }) => label === "refresh config")?.settled).toBe(false);
+			await assertVisibility();
+		} finally {
+			await act(async () => {
+				refresh.respond("refresh config", json({ error: "Unavailable" }, 503));
+				await refresh.settle("refresh config", "refresh search");
+			});
+			refresh.finish();
+		}
+		expect(container.textContent).toContain("Failed to load tasks");
+		await assertVisibility();
+	});
+
+	it.each([undefined, false, true])("applies draft visibility %s to the board panel and expanded sidebar", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/board");
+		const card = [...container.querySelectorAll("h4")]
+			.find((heading) => heading.textContent === tasks[0]?.title)?.closest('[draggable="true"]');
+		if (!card) throw new Error("Missing board card");
+		await click(card, [expectFetch("opened task", "/api/task/BACK-101")]);
+		expect(expandTaskButton(container)).toBeTruthy();
+		expect(Boolean(container.querySelector('nav a[href="/drafts"]'))).toBe(hidden !== true);
+		const actions = await taskMenuItems(container);
+		expect(actions).toContain("Task history");
+		expect(actions).toContain("Archive");
+		expect(actions.includes("Demote to draft")).toBe(hidden !== true);
+	});
+
+	it.each([false, true])("applies draft visibility %s to the full task page and collapsed sidebar", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/tasks/BACK-101");
+		expect(taskPageOf(container)).not.toBeNull();
+		expect(expandTaskButton(container)).toBeUndefined();
+		const collapse = container.querySelector('button[aria-label="Collapse sidebar"]');
+		if (!collapse) throw new Error("Missing collapse button");
+		await click(collapse);
+		expect(container.querySelector('button[aria-label="Expand sidebar"]')).not.toBeNull();
+		expect(Boolean(container.querySelector('nav a[href="/drafts"][aria-label="Drafts"]'))).toBe(!hidden);
+		expect(container.querySelector('nav a[href="/"]')).not.toBeNull();
+		expect(container.querySelector('nav a[href="/statistics"]')).not.toBeNull();
+		const actions = await taskMenuItems(container);
+		expect(actions).toContain("Task history");
+		expect(actions).toContain("Archive");
+		expect(actions.includes("Demote to draft")).toBe(!hidden);
+	});
+
+	it.each([false, true])("applies draft visibility %s in the narrow navigation drawer", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/board", { narrow: true });
+		const drawer = container.querySelector<HTMLDialogElement>("dialog#backlog-navigation");
+		const opener = container.querySelector('button[aria-controls="backlog-navigation"]');
+		if (!drawer || !opener) throw new Error("Missing navigation drawer");
+		await click(opener);
+		expect(drawer.open).toBe(true);
+		expect(drawer.querySelector('nav a[href="/statistics"]')).not.toBeNull();
+		expect(Boolean(drawer.querySelector('nav a[href="/drafts"]'))).toBe(!hidden);
+	});
+
+	it.each(["/tasks/BACK-101", "/projects/sample/tasks/BACK-101"])("keeps existing draft controls in workspace at %s", async (path) => {
+		webHideDraftActions = true;
+		const container = await renderApp(path, { workspace: true });
+		expect(container.querySelector('nav[aria-label="Workspace"] a[href="/statistics"]')).not.toBeNull();
+		const selected = path.startsWith("/projects/");
+		expect(Boolean(container.querySelector('nav a[href$="/drafts"]'))).toBe(selected);
+		expect(await taskMenuItems(container)).toContain("Demote to draft");
+	});
+
+	it("keeps Drafts hidden while an archived read-only card retains its existing actions", async () => {
+		webHideDraftActions = true;
+		const archived: Task = { ...tasks[0]!, id: "BACK-304", source: "archived" };
+		tasks.push(archived);
+		try {
+			const container = await renderApp(`/tasks/${archived.id}`);
+			const card = taskPageOf(container);
+			if (!card) throw new Error("Missing archived card");
+			expect(container.querySelector('nav a[href="/drafts"]')).toBeNull();
+			const actions = [...card.querySelectorAll("button")].map((button) => button.textContent?.trim());
+			expect(actions).toContain("Restore");
+			expect(actions).toContain("Delete");
+			expect(actions).not.toContain("Edit");
+			expect(card.querySelector('button[aria-label="More actions"]')).toBeNull();
+		} finally {
+			tasks.pop();
+		}
+	});
+
 	it("opens the Users page and shows its navigation link on a standalone live board", async () => {
 		const container = await renderApp("/users");
 		expect(container.querySelector("h1")?.textContent).toBe("Users");

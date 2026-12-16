@@ -32,7 +32,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { ProjectProvider } from './contexts/ProjectContext';
 import { TaskIdIndexProvider } from './contexts/TaskIdIndexContext';
 import { AddressBarLocationProvider } from './contexts/AddressBarLocationContext';
-import { useStandaloneLiveBoard } from './contexts/WorkspaceContext';
+import { HideDraftActionsContext, useStandaloneLiveBoard } from './contexts/WorkspaceContext';
 import {
 	type Decision,
 	type DecisionSearchResult,
@@ -840,7 +840,7 @@ export function AppContent({
     <Navigate to={{ pathname: landingPath, search: location.search }} replace state={location.state} />
   );
 
-  return (
+  const content = (
     <ProjectProvider config={config} boardCopyKey={boardCopyKey}>
       <TaskIdIndexProvider tasks={tasks} docs={docs} decisions={decisions}>
         {overviewTask ? taskPage : <Routes location={pageLocation}>
@@ -919,6 +919,13 @@ export function AppContent({
       )}
       </TaskIdIndexProvider>
     </ProjectProvider>
+  );
+  // Keep the shortcuts hidden until the first successful config load, even if a task opens sooner.
+  const hideDraftActions = standaloneLiveBoard && (config === null || config.webHideDraftActions === true);
+  return (
+    <HideDraftActionsContext value={hideDraftActions}>
+      {content}
+    </HideDraftActionsContext>
   );
 }
 

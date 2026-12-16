@@ -79,6 +79,16 @@ board_projects:
 
 **Где изменено:** [CLI](src/cli.ts), [проектная настройка](src/file-system/config-serialization.ts), [очередь](src/core/uuid-task-queue.ts), [логика создания](src/core/backlog.ts), [публикация и восстановление](src/core/uuid-task-publication.ts), [сервер](src/server/project.ts), [управление в браузере](src/web/components/UuidTaskControls.tsx) и [API-клиент](src/web/lib/api.ts). Проверки: [CLI](src/test/cli-uuid-task-create.test.ts), [создание](src/test/uuid-task-create.test.ts), [публикация](src/test/uuid-task-publication.test.ts), [сервер](src/test/server-uuid-tasks.test.ts) и [веб-интерфейс](src/test/web-uuid-task-controls.test.tsx).
 
+## Видимость Действий С Черновиками
+
+Чтобы убрать из интерфейса отдельной живой доски вкладку **Drafts** и явное действие **Demote to draft** в обычной карточке, добавьте в YAML-конфигурацию доски `web_hide_draft_actions: true`. Вкладка скрывается в раскрытом и свёрнутом боковом меню и в мобильной панели, в том числе при открытой карточке только для чтения. Действие скрывается в панели Kanban и в карточке, открытой по прямой ссылке. `false` или отсутствие ключа оставляет обычное отображение. Рабочая область (общий вид и выбранный проект), статический экспорт и набор действий карточек только для чтения не меняются.
+
+До первой успешной загрузки конфигурации оба элемента скрыты, в том числе при ошибке чтения. Карточка и остальные ссылки не ждут конфигурацию из-за этой настройки. При обновлении используется последнее загруженное значение, пока не получено новое.
+
+`GET /api/config` возвращает `webHideDraftActions` только для булева значения. Например, строка `"true"` не включает скрытие и не мешает чтению остальных настроек. Правка других настроек через CLI или **Settings** сохраняет ключ; отдельного поля для правки нет. Это настройка отображения, а не ограничение доступа: `/drafts`, операции с черновиками и выбор статуса в карточке остаются доступны как прежде. Перенос обычной задачи в колонку `Draft` сохраняет её ID и историю в `tasks/`, не затрагивая `drafts/`.
+
+Точки входа: [чтение YAML](src/file-system/operations.ts), [сохранение YAML](src/file-system/config-serialization.ts), [область применения](src/web/App.tsx), [боковое меню](src/web/components/SideNavigation.tsx) и [действия карточки](src/web/components/TaskDetails.tsx). Проверки на синтетических данных: `bun test --isolate --timeout=15000 src/test/web-task-detail-deeplink.test.tsx src/test/web-task-details-demote.test.tsx src/test/web-settings-save.test.tsx src/test/web-board-batch-move.test.tsx src/test/server-task-roles.test.ts`. DOM-тесты выполняются без реального браузера.
+
 ## Панель И Обновление Доски
 
 Действия UUID, поиск, фильтры и обновление используют одну адаптивную панель. Колонки растягиваются на высоту самой длинной, включая пустую зону для перетаскивания. Доска с включённым расширением использует светлую нейтральную и тёмную графитовую палитры с тёплым акцентом. Точки входа: [панель](src/web/components/TaskToolbar.tsx), [колонки](src/web/components/Board.tsx) и [стили](src/web/styles/source.css).
