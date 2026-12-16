@@ -5,7 +5,7 @@ import type { Decision } from "../../types";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
 import { useBoardTaskLabeler } from "../contexts/ProjectContext";
-import { useProjectReleases } from "../contexts/WorkspaceContext";
+import { useProjectReleases, useStandaloneLiveBoard } from "../contexts/WorkspaceContext";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { readRememberedTaskLayout, TASK_LAYOUT_PATHS } from "../lib/task-view";
 import { createRecordUrlPath } from "../utils/urlHelpers";
@@ -51,32 +51,38 @@ function ProjectWaitingSection({
 	onReviewDecision: (decision: Decision) => void;
 }) {
 	const { t } = useI18n();
+	const standalone = useStandaloneLiveBoard();
+	const labelTask = useBoardTaskLabeler();
 	const [draftsCollapsed, toggleDraftsCollapsed] = useOverviewDraftsCollapsed();
 
-	const questionRows = (overview?.questionEntries ?? []).map(({ task, question, more }) => (
-		<TaskLink
-			key={task.id}
-			task={task}
-			questionIndex={question.index}
-			className="overview-waiting focus-ring"
-		>
-			<WaitingCells
-				mark={
-					<span aria-label={t("overview.openQuestion")} role="img" className="flex text-you">
-						<OpenQuestionsIcon className="size-3.5" />
-					</span>
-				}
-				id={task.id}
-				title={question.body}
-				more={more}
-				attribution={task.title}
-				dateLabel={t("overview.asked")}
-				date={question.createdDate}
-				dateFormat={dateFormat}
-				action={t("overview.answer")}
-			/>
-		</TaskLink>
-	));
+	const questionRows = (overview?.questionEntries ?? []).map(({ task, question, more }) => {
+		const labelId = standalone ? labelTask(task) : task.id;
+		const maskedCellWrap = labelId !== task.id ? " [&>.overview-id]:whitespace-normal [&>.overview-id]:wrap-anywhere" : "";
+		return (
+			<TaskLink
+				key={task.id}
+				task={task}
+				questionIndex={question.index}
+				className={`overview-waiting focus-ring${maskedCellWrap}`}
+			>
+				<WaitingCells
+					mark={
+						<span aria-label={t("overview.openQuestion")} role="img" className="flex text-you">
+							<OpenQuestionsIcon className="size-3.5" />
+						</span>
+					}
+					id={labelId}
+					title={question.body}
+					more={more}
+					attribution={task.title}
+					dateLabel={t("overview.asked")}
+					date={question.createdDate}
+					dateFormat={dateFormat}
+					action={t("overview.answer")}
+				/>
+			</TaskLink>
+		);
+	});
 
 	const decisionRows = (overview?.proposed ?? []).map((decision) => {
 		const path = createRecordUrlPath(APP_PAGES.decisions.path, decision);
