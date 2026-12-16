@@ -23,19 +23,41 @@ function lastUpdateTime(doc: DocumentWithDetail) {
 	return parseStoredUtcDate(doc.updatedDate ?? doc.createdDate)?.getTime() ?? Number.NEGATIVE_INFINITY;
 }
 
-function groupByFolder(docs: DocumentWithDetail[]) {
-	const folders = new Map<string, DocumentWithDetail[]>();
+interface DocumentFolderNode {
+	path: string;
+	name: string;
+	records: DocumentWithDetail[];
+	children: DocumentFolderNode[];
+	count: number;
+}
+
+function buildFolderTree(docs: DocumentWithDetail[]): DocumentFolderNode[] {
+	const root: DocumentFolderNode = { path: "", name: "", records: [], children: [], count: 0 };
+	const foldersByPath = new Map([[root.path, root]]);
 	for (const doc of docs) {
-		const folder =
+		const folderPath =
 			doc.kind === "file" ? doc.path.split("/").slice(0, -1).join("/") : getDocumentSubPathFromRelativePath(doc.path);
-		const group = folders.get(folder);
-		if (group) group.push(doc);
-		else folders.set(folder, [doc]);
+		let parent = root;
+		for (const name of folderPath ? folderPath.split("/") : []) {
+			const path = parent.path ? `${parent.path}/${name}` : name;
+			let folder = foldersByPath.get(path);
+			if (!folder) {
+				folder = { path, name, records: [], children: [], count: 0 };
+				foldersByPath.set(path, folder);
+				parent.children.push(folder);
+			}
+			folder.count++;
+			parent = folder;
+		}
+		parent.records.push(doc);
 	}
-	for (const records of folders.values()) {
-		records.sort((left, right) => lastUpdateTime(right) - lastUpdateTime(left));
+	for (const folder of foldersByPath.values()) {
+		folder.records.sort((left, right) => lastUpdateTime(right) - lastUpdateTime(left));
+		folder.children.sort((left, right) => left.name.localeCompare(right.name));
 	}
-	return [...folders].sort(([first], [second]) => first.localeCompare(second));
+	// The Top level group contains just the documents at the root, not the other folders.
+	const { children, records } = root;
+	return records.length ? [{ ...root, children: [], count: records.length }, ...children] : children;
 }
 
 /** The mark of a document in a list of records: the Docs list and the results of search. */
@@ -130,37 +152,33 @@ function DocumentRow({
 	);
 }
 
+const maxFolderIndentLevels = 4;
+
 interface DocumentFolderProps {
-	folder: string;
-	records: DocumentWithDetail[];
-	open: boolean;
-	onToggle: () => void;
+	folder: DocumentFolderNode;
+	depth?: number;
+	searching: boolean;
+	toggledPaths: ReadonlySet<string>;
+	onToggle: (path: string) => void;
 	indexSearch: string;
 	dateFormat?: string;
 	localScopeId: string;
 	showScopeBadge: boolean;
 }
 
-function DocumentFolder({
-	folder,
-	records,
-	open,
-	onToggle,
-	indexSearch,
-	dateFormat,
-	localScopeId,
-	showScopeBadge,
-}: DocumentFolderProps) {
+function DocumentFolder({ folder, depth = 0, searching, toggledPaths, onToggle, ...rowProps }: DocumentFolderProps) {
 	const { t } = useI18n();
 	const listId = useId();
+	const defaultOpen = searching || folder.path === "";
+	const open = toggledPaths.has(folder.path) ? !defaultOpen : defaultOpen;
 	return (
-		<div>
+		<li>
 			<h3 className="border-t border-line-soft bg-surface-2 panel-gutter">
 				<button
 					type="button"
 					aria-expanded={open}
 					aria-controls={listId}
-					onClick={onToggle}
+					onClick={() => onToggle(folder.path)}
 					className="flex h-[33px] w-full items-center gap-2 rounded-control text-left text-[13px] font-semibold text-ink focus-ring"
 				>
 					<svg
@@ -173,7 +191,7 @@ function DocumentFolder({
 					>
 						<path d="m4 6 4 4 4-4" />
 					</svg>
-					{folder && (
+					{folder.path && (
 						<svg
 							viewBox="0 0 16 16"
 							fill="none"
@@ -185,24 +203,33 @@ function DocumentFolder({
 							<path d="M2.5 4.5a1 1 0 0 1 1-1h2.6l1.4 1.5h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" />
 						</svg>
 					)}
-					<span className="truncate">{folder || t("docs.topLevel")}</span>
-					<span className="font-mono text-[11.5px] font-medium text-ink-3">{records.length}</span>
+					<span className="truncate">{folder.name || t("docs.topLevel")}</span>
+					<span className="font-mono text-[11.5px] font-medium text-ink-3">{folder.count}</span>
 				</button>
 			</h3>
-			<ul id={listId} hidden={!open}>
-				{records.map((doc) => (
-					<li key={`${doc.projectScope?.id ?? ""}:${doc.path || doc.id}`}>
-						<DocumentRow
-							doc={doc}
-							indexSearch={indexSearch}
-							dateFormat={dateFormat}
-							localScopeId={localScopeId}
-							showScopeBadge={showScopeBadge}
-						/>
-					</li>
-				))}
+			<ul id={listId} hidden={!open} className={folder.path && depth < maxFolderIndentLevels ? "pl-3" : undefined}>
+				{open ? (
+					<>
+						{folder.records.map((doc) => (
+							<li key={`${doc.projectScope?.id ?? ""}:${doc.path || doc.id}`}>
+								<DocumentRow doc={doc} {...rowProps} />
+							</li>
+						))}
+						{folder.children.map((child) => (
+							<DocumentFolder
+								key={child.path}
+								folder={child}
+								depth={depth + 1}
+								searching={searching}
+								toggledPaths={toggledPaths}
+								onToggle={onToggle}
+								{...rowProps}
+							/>
+						))}
+					</>
+				) : null}
 			</ul>
-		</div>
+		</li>
 	);
 }
 
@@ -317,8 +344,17 @@ export default function DocumentationIndex({
 			),
 		[projectFilter, query, selectedLabels, sourceDocs],
 	);
-	const groups = useMemo(() => groupByFolder(visible), [visible]);
-	const [collapsed, setCollapsed] = useState(() => new Set<string>());
+	const groups = useMemo(() => buildFolderTree(visible), [visible]);
+	const searching = query.length > 0;
+	const [expansion, setExpansion] = useState(() => ({
+		query,
+		browseToggles: new Set<string>(),
+		searchToggles: new Set<string>(),
+	}));
+	if (expansion.query !== query) {
+		setExpansion({ ...expansion, query, searchToggles: new Set() });
+	}
+	const expansionMode = searching ? "searchToggles" : "browseToggles";
 	const localScopeId = projectId ?? ".";
 	const showScopeBadge = projectScopes.length > 0 && !projectFilter;
 
@@ -338,12 +374,11 @@ export default function DocumentationIndex({
 		setParams(next, { replace: true });
 	}
 
-	function toggleFolder(folder: string) {
-		setCollapsed((current) => {
-			const next = new Set(current);
-			if (next.has(folder)) next.delete(folder);
-			else next.add(folder);
-			return next;
+	function toggleFolder(path: string) {
+		setExpansion((current) => {
+			const next = new Set(current[expansionMode]);
+			if (!next.delete(path)) next.add(path);
+			return { ...current, [expansionMode]: next };
 		});
 	}
 
@@ -441,19 +476,21 @@ export default function DocumentationIndex({
 							<span>{t("common.labels")}</span>
 							<span>{t("common.updated")}</span>
 						</div>
-						{groups.map(([folder, records]) => (
-							<DocumentFolder
-								key={folder}
-								folder={folder}
-								records={records}
-								open={!collapsed.has(folder)}
-								onToggle={() => toggleFolder(folder)}
-								indexSearch={location.search}
-								dateFormat={dateFormat}
-								localScopeId={localScopeId}
-								showScopeBadge={showScopeBadge}
-							/>
-						))}
+						<ul>
+							{groups.map((folder) => (
+								<DocumentFolder
+									key={folder.path}
+									folder={folder}
+									searching={searching}
+									toggledPaths={expansion[expansionMode]}
+									onToggle={toggleFolder}
+									indexSearch={location.search}
+									dateFormat={dateFormat}
+									localScopeId={localScopeId}
+									showScopeBadge={showScopeBadge}
+								/>
+							))}
+						</ul>
 					</>
 				)}
 			</div>
