@@ -130,6 +130,14 @@ export function StatusCounts({ overview }: { overview: ProjectOverview }) {
 	);
 }
 
+function OverviewTaskId({ id, label = id }: { id: string; label?: string }) {
+	return (
+		<span className={`${label === id ? "truncate" : "overview-task-id--masked"} font-mono text-xs font-medium text-ink-3`}>
+			{label}
+		</span>
+	);
+}
+
 export function OverviewTaskColumn({
 	heading,
 	emptyLabel,
@@ -139,6 +147,7 @@ export function OverviewTaskColumn({
 	moreTo,
 	overviewProject,
 	workflow,
+	labelTask,
 }: {
 	heading: string;
 	emptyLabel: string;
@@ -148,6 +157,7 @@ export function OverviewTaskColumn({
 	moreTo?: string;
 	overviewProject?: string;
 	workflow: string[];
+	labelTask?: (task: WorkspaceOverviewTask) => string;
 }) {
 	const { t } = useI18n();
 	const extra = totalCount !== undefined && totalCount > tasks.length ? totalCount - tasks.length : 0;
@@ -175,7 +185,7 @@ export function OverviewTaskColumn({
 					className="overview-task focus-ring"
 				>
 					<StatusMark status={task.status} statuses={workflow} />
-					<span className="truncate font-mono text-xs font-medium text-ink-3">{task.id}</span>
+					<OverviewTaskId id={task.id} label={labelTask?.(task)} />
 					<span className="truncate" title={task.title}>
 						{task.title}
 					</span>
@@ -256,6 +266,7 @@ export function WaitingCells({
 
 export function CompletedTaskRow({
 	task,
+	labelId,
 	workflow,
 	dateFormat,
 	overviewProject,
@@ -263,6 +274,7 @@ export function CompletedTaskRow({
 	projectId,
 }: {
 	task: WorkspaceOverviewTask;
+	labelId?: string;
 	workflow: string[];
 	dateFormat?: string;
 	overviewProject?: string;
@@ -274,7 +286,7 @@ export function CompletedTaskRow({
 	return (
 		<TaskLink task={task} overviewProject={overviewProject} className="overview-completed focus-ring">
 			<StatusMark status={task.status} statuses={workflow} />
-			<span className="truncate font-mono text-xs font-medium text-ink-3">{task.id}</span>
+			<OverviewTaskId id={task.id} label={labelId} />
 			<span className="min-w-0 truncate" title={summaryLine ? `${task.title} - ${summaryLine}` : task.title}>
 				<span className="font-medium text-ink">{task.title}</span>
 				{summaryLine && <span className="ml-2 text-ink-3">{summaryLine}</span>}

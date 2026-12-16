@@ -4,10 +4,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { withReadiness } from "../core/task-detail.ts";
-import type { Milestone, Task } from "../types/index.ts";
+import type { BacklogConfig, Milestone, Task } from "../types/index.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
 import TasksPage from "../web/components/TasksPage.tsx";
+import MilestonesPage from "../web/components/MilestonesPage.tsx";
 import { I18nProvider, useI18n } from "../web/contexts/I18nContext.tsx";
+import { ProjectProvider } from "../web/contexts/ProjectContext.tsx";
 import { apiClient } from "../web/lib/api.ts";
 import type { TaskLayout } from "../web/lib/task-view.ts";
 import { pinTimeZone } from "./pin-timezone.ts";
@@ -15,6 +17,7 @@ import { comboboxValue, findCombobox, readComboboxChoices, selectComboboxOption 
 import { ORDER_FIXTURE_PRIORITIES, ORDER_FIXTURE_TASKS } from "./task-list-order-fixture.ts";
 
 const STATUSES = ["To Do", "In Progress", "Done"];
+const boardConfig = { projectName: "Example board", statuses: STATUSES, labels: [], dateFormat: "yyyy-mm-dd" };
 const TYPES = ["Bug", "Docs", "Enhancement"];
 const MILESTONES: Milestone[] = [
 	{ id: "m-1", title: "Release 1", description: "", rawContent: "" },
@@ -78,6 +81,7 @@ interface PageOptions {
 	onRefreshData?: () => Promise<void>;
 	onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
 	onOpenTask?: (task: Task) => void;
+	config?: BacklogConfig;
 }
 
 let activeRoot: Root | null = null;
@@ -129,10 +133,13 @@ const renderTaskRoutes = (options: PageOptions) => {
 			<BrowserRouter>
 				<I18nProvider initialPreference={options.language ?? "en"}>
 					{options.switchLanguage && <SetRussian />}
-					<Routes>
-						<Route path="/tasks" element={page("list")} />
-						<Route path="/board" element={page("board")} />
-					</Routes>
+					<ProjectProvider config={options.config ?? null}>
+						<Routes>
+							<Route path="/tasks" element={page("list")} />
+							<Route path="/board" element={page("board")} />
+							<Route path="/milestones" element={<MilestonesPage tasks={options.tasks ?? TASKS} statuses={STATUSES} milestoneEntities={MILESTONES} archivedMilestones={[]} />} />
+						</Routes>
+					</ProjectProvider>
 				</I18nProvider>
 			</BrowserRouter>,
 		);
@@ -241,6 +248,70 @@ const answerAll = (task: Task): Task => ({
 const search = () => new URLSearchParams(window.location.search);
 
 describe("Tasks page layouts", () => {
+	it("labels a preview parent from its own project and keeps its canonical link and the List fallback", () => {
+		const config = {
+			...boardConfig,
+			boardProjects: [
+				{ key: "sample", name: "Sample", code: "SAMPLE" },
+				{ key: "child", name: "Child", code: "CH" },
+			],
+		};
+		const tasks = [
+			createTask({ id: "TASK-027", title: "Parent fixture", projectKey: "sample" }),
+			createTask({ id: "TASK-027.01", title: "Visible child", parentTaskId: "TASK-027", projectKey: "child" }),
+			createTask({ id: "TASK-28", title: "Unlabelled parent" }),
+			createTask({ id: "TASK-28.1", title: "Visible legacy child", parentTaskId: "TASK-28", projectKey: "child" }),
+			createTask({ id: "TASK-29.1", title: "Visible orphan", parentTaskId: "TASK-29", projectKey: "child" }),
+		];
+		const board = renderPage("/board?search=Visible", { tasks, config });
+		const card = boardCard(board, "CH-027.01");
+		const parent = card?.querySelector('a[aria-label^="Parent task"]');
+		expect(card?.textContent).toContain("CH-027.01");
+		expect(parent?.textContent).toBe("SAMPLE-027");
+		expect(parent?.getAttribute("href")).toBe("/board/TASK-027/parent-fixture?search=Visible");
+		expect(parent?.getAttribute("aria-label")).toBe("Parent task SAMPLE-027: Parent fixture");
+		expect(parent?.getAttribute("title")).toBe(parent?.getAttribute("aria-label") ?? "");
+		expect(boardCard(board, "CH-28.1")?.querySelector('a[aria-label^="Parent task"]')?.textContent).toBe("TASK-28");
+		const orphan = boardCard(board, "CH-29.1");
+		expect(orphan?.textContent).toContain("TASK-29");
+		expect(orphan?.querySelector('a[aria-label^="Parent task"]')).toBeNull();
+		act(() => activeRoot?.unmount());
+		const list = renderPage("/tasks?search=Visible", { tasks, config });
+		expect(listRow(list, "CH-027.01")?.querySelector('a[aria-label^="Parent task"]')?.textContent).toBe("TASK-027");
+	});
+
+	it("uses the displayed label for milestone width but opens and drags the canonical task", async () => {
+		const config = { ...boardConfig, boardProjects: [{ key: "sample", name: "Sample", code: "LONGSAMPLE" }] };
+		const assigned = createTask({ id: "TASK-7", title: "Milestone sample", milestone: "m-1", projectKey: "sample" });
+		const unassigned = createTask({ id: "TASK-008.01", title: "Unassigned sample", projectKey: "sample" });
+		const updates: Array<[string, unknown]> = [];
+		const updateTask = apiClient.updateTask;
+		apiClient.updateTask = async (id, patch) => {
+			updates.push([id, patch]);
+			return { ...unassigned, ...patch } as Task;
+		};
+		try {
+			const container = renderPage("/milestones", { tasks: [assigned, unassigned], config });
+			const destination = container.querySelector('a[href^="/board/TASK-7/"]')!;
+			const link = container.querySelector<HTMLAnchorElement>('a[href="/board/TASK-008.01/unassigned-sample"]')!;
+			const row = link.closest('[draggable="true"]')!;
+			expect(destination.closest("li")?.textContent).toContain("LONGSAMPLE-7");
+			expect(row.querySelector("span[style]")?.textContent).toBe("LONGSAMPLE-008.01");
+			expect(row.querySelector<HTMLElement>("span[style]")?.style.width).toBe(`${"LONGSAMPLE-008.01".length}ch`);
+			const payload: string[][] = [];
+			const start = new window.Event("dragstart", { bubbles: true });
+			Object.defineProperty(start, "dataTransfer", { value: { setData: (...args: string[]) => payload.push(args) } });
+			await act(async () => { row.dispatchEvent(start); });
+			await act(async () => { destination.dispatchEvent(new window.Event("drop", { bubbles: true, cancelable: true })); });
+			expect(payload).toEqual([["text/plain", unassigned.id]]);
+			expect(updates).toEqual([[unassigned.id, { milestone: "m-1" }]]);
+			await click(link);
+			expect(search().get("task")).toBe(unassigned.id);
+		} finally {
+			apiClient.updateTask = updateTask;
+		}
+	});
+
 	it("switches between List and Board without losing the filters, and remembers the layout", async () => {
 		const query = "?type=Bug&label=bug&lane=milestone";
 		const container = renderPage(`/tasks${query}`);

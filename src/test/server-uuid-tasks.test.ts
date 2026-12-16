@@ -250,7 +250,11 @@ describe("UUID task routes", () => {
 		await filesystem.saveConfig({ ...config, uuidTaskPublication: true });
 		const candidate = "a".repeat(40);
 		const result = {
-			published: [{ uuid: "TASK-example", id: "TASK-1" }],
+			published: [
+				{ uuid: "TASK-00000000-0000-4000-8000-000000000001", id: "TASK-1", projectKey: "sample" },
+				{ uuid: "TASK-00000000-0000-4000-8000-000000000002", id: "TASK-2" },
+			],
+			changedFileCount: 1,
 			pendingCount: 0,
 			localApplied: false,
 			recovery: "local_apply_required",
@@ -277,7 +281,11 @@ describe("UUID task routes", () => {
 			const uncertain = await post("/recover");
 			expect(uncertain.status).toBe(502);
 			expect(await uncertain.json()).toEqual({ code: "uuid_push_unknown", message: "Push outcome is unknown." });
+			recover.mockResolvedValueOnce(result);
+			expect(await (await post("/recover")).json()).toEqual(result);
 			expect((await post("/retry", { expectedCandidate: candidate })).status).toBe(409);
+			retry.mockResolvedValueOnce(result);
+			expect(await (await post("/retry", { expectedCandidate: candidate })).json()).toEqual(result);
 			expect(retry).toHaveBeenCalledWith(candidate);
 		} finally {
 			publish.mockRestore();

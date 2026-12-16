@@ -44,7 +44,7 @@ const gitRepositoryEnv = [
 ];
 
 type Recovery = "none" | "unknown" | "local_apply_required";
-type Published = { uuid: string; id: string };
+type Published = { uuid: string; id: string; projectKey?: string };
 type RecoveredFile = { path: string; id: string };
 type Move = { path: string; hash: string };
 type CardRecord = Published & { hash: string; move?: Move };
@@ -675,7 +675,13 @@ export class UuidTaskPublisher {
 		const { busy: _, ...status } = await this.#status(state, true);
 		return {
 			...status,
-			published: candidate?.confirmed ? candidate.cards.map(({ uuid, id }) => ({ uuid, id })) : [],
+			published: candidate?.confirmed
+				? candidate.cards.map(({ uuid, id, projectKey }) => ({
+						uuid,
+						id,
+						...(typeof projectKey === "string" ? { projectKey } : {}),
+					}))
+				: [],
 			...(candidate?.confirmed && candidate.files?.length ? { changedFileCount: candidate.files.length } : {}),
 			localApplied: !state.candidate,
 			...(warning ? { warning } : {}),
@@ -1043,7 +1049,8 @@ export class UuidTaskPublisher {
 				const content = replaceUuidTaskId(card.text, card.uuid, id);
 				await writeFile(join(workspace, path), content, { flag: "wx" });
 				files.set(path, content);
-				cards.push({ uuid: card.uuid, hash: card.hash, id });
+				const { projectKey } = card.task;
+				cards.push({ uuid: card.uuid, hash: card.hash, id, ...(projectKey === undefined ? {} : { projectKey }) });
 			}
 			for (const path of files.keys()) await gitOk(workspace, ["add", "--", path], "stage_batch");
 			const message = raw.length ? "Publish backlog changes" : `Publish ${cards.length} UUID task(s)`;

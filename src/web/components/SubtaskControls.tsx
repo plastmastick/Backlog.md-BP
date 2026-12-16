@@ -136,10 +136,11 @@ interface ParentTaskLinkProps {
 	task: Task;
 	/** Its parent, or null when the page does not hold it (archived or missing): the ID is then shown as text. */
 	parent: Task | null;
+	labelId?: string;
 }
 
 /** The parent's ID with a chevron, before the ID or title of a subtask shown apart from its parent: a link to it. */
-export function ParentTaskLink({ task, parent }: ParentTaskLinkProps) {
+export function ParentTaskLink({ task, parent, labelId }: ParentTaskLinkProps) {
 	const { t } = useI18n();
 	const className = "inline-flex shrink-0 items-center gap-0.5 font-mono text-xs leading-4 font-medium text-ink-3";
 	if (!parent) {
@@ -151,7 +152,8 @@ export function ParentTaskLink({ task, parent }: ParentTaskLinkProps) {
 			</span>
 		);
 	}
-	const label = t("tasks.parentTaskLabel", { id: parent.id, title: parent.title });
+	const id = labelId ?? parent.id;
+	const label = t("tasks.parentTaskLabel", { id, title: parent.title });
 	// draggable={false}: on a Board card, a drag that starts on the link still moves the card.
 	return (
 		<TaskLink
@@ -161,7 +163,7 @@ export function ParentTaskLink({ task, parent }: ParentTaskLinkProps) {
 			title={label}
 			className={`${className} rounded-[4px] transition-colors duration-200 hover:text-ink focus-ring`}
 		>
-			{parent.id}
+			{id}
 			<Chevron isOpen={false} />
 		</TaskLink>
 	);

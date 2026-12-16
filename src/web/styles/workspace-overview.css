@@ -17,6 +17,10 @@
 	border-radius: 10px;
 }
 
+.overview-card--task-metrics {
+	overflow: visible;
+}
+
 .overview-card :focus-visible {
 	outline-offset: -2px;
 }
@@ -107,6 +111,12 @@
 	padding-inline: 14px;
 }
 
+.overview-task-id--masked {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	padding-block: 4px;
+}
+
 .overview-completed + .overview-completed {
 	border-top: 1px solid var(--color-line-soft);
 }
@@ -179,6 +189,10 @@
 	.overview-action { grid-area: action; }
 	.overview-task,
 	.overview-completed { grid-template-columns: 14px auto minmax(0,1fr) auto; }
+	/* Keep space for the title when a projected ID is wider than a narrow card. */
+	:is(.overview-task, .overview-completed):has(> .overview-task-id--masked) {
+		grid-template-columns: 14px minmax(0, min(34%, 86px)) minmax(0, 1fr) auto;
+	}
 }
 
 @media (width < 64rem) {

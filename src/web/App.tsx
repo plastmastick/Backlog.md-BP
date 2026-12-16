@@ -36,6 +36,7 @@ import { useStandaloneLiveBoard } from './contexts/WorkspaceContext';
 import {
 	type Decision,
 	type DecisionSearchResult,
+	EntityType,
 	type Document,
 	type DocumentSearchResult,
 	type BacklogConfig,
@@ -55,6 +56,7 @@ import { useBrowserConnection } from './hooks/useBrowserConnection';
 import { getWebVersion } from './utils/version';
 import { collectArchivedMilestoneKeys, collectMilestoneIds, milestoneKey } from './utils/milestones';
 import { getTaskTypeValues } from '../utils/task-type-config';
+import { getPrefixForType } from '../utils/prefix-config';
 import { boardCopyKeyOf, readRememberedTaskLayout, TASK_LAYOUT_PATHS, type TaskLayout } from './lib/task-view';
 import { isQuestionFragment, pageBeneath, readTaskRouteState, TASK_HISTORY_FRAGMENT, taskLinkTarget, type TaskRouteState, taskRouteOf, viewedFileOf } from './lib/task-links';
 import { documentStoreKey } from '../utils/document-id';
@@ -769,7 +771,18 @@ export function AppContent({
       )}
       {sections.docs && (
         <>
-          <Route path="documentation" element={<DocumentationIndex docs={docs} isLoading={isLoading} error={loadError} onRetry={refreshData} dateFormat={config?.dateFormat} />} />
+          <Route path="documentation" element={
+            <DocumentationIndex
+              docs={docs}
+              isLoading={isLoading}
+              error={loadError}
+              onRetry={refreshData}
+              dateFormat={config?.dateFormat}
+              taskLabelSource={standaloneLiveBoard && config?.boardProjects?.some(({ code }) => code)
+                ? { activeTasks: tasks, prefix: getPrefixForType(EntityType.Task, config), dataVersion }
+                : undefined}
+            />
+          } />
           <Route path="documentation/:id/:title?" element={<DocumentationDetail refreshVersion={dataVersion} onRefreshData={refreshData} dateFormat={config?.dateFormat} availableLabels={collectAvailableLabels(docs, availableLabels)} />} />
         </>
       )}

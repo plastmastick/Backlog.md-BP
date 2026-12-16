@@ -182,7 +182,10 @@ export function StageDurationDashboard({ refreshVersion }: { refreshVersion?: nu
 					))}
 				</dl>
 			</section>
-			<section aria-label={t("stageDurations.taskMetrics")} className="overview-card min-w-0 space-y-3 p-3">
+			<section
+				aria-label={t("stageDurations.taskMetrics")}
+				className="overview-card overview-card--task-metrics min-w-0 space-y-3 p-3"
+			>
 				<h2 className="section-caption">{t("stageDurations.taskMetrics")}</h2>
 				<div className="min-w-0 space-y-1">
 					<label htmlFor="stage-duration-task" className="block text-xs font-medium text-ink-2">

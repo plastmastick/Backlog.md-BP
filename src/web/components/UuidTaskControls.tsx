@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabeler } from "../contexts/ProjectContext";
 import { ApiError, type UuidTaskPublicationResult, type UuidTaskQueueStatus } from "../lib/api";
 import { Button, PlusIcon } from "./ui";
 
@@ -196,6 +197,7 @@ export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueR
 	}
 
 	const count = status?.pendingCount;
+	const taskLabel = useBoardTaskLabeler();
 	const incoming = status?.incomingCount ?? 0;
 	const changedFiles = operationResult?.changedFileCount ?? 0;
 	const recoveredFiles = status?.recoveredFiles ?? operationResult?.recoveredFiles ?? [];
@@ -229,7 +231,7 @@ export default function UuidTaskControls({ onNewUuidTask, onLocalApplied, queueR
 				{recovery === "local_apply_required" && <p>{t("board.localApplyRequired")}</p>}
 				{refreshMessage && <p>{refreshMessage}</p>}
 				{operationResult && operationResult.published.length > 0 && (
-					<p>{t("board.publishedTasks", { ids: operationResult.published.map(({ id }) => id).join(", ") })}</p>
+					<p>{t("board.publishedTasks", { ids: operationResult.published.map((record) => taskLabel(record)).join(", ") })}</p>
 				)}
 				{changedFiles > 0 && <p>{t("board.publishedFiles", { count: changedFiles })}</p>}
 				{operationResult?.warning && <p className="text-you">{operationResult.warning}</p>}

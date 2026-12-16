@@ -4,6 +4,7 @@ import { computeProjectOverview, type ProjectOverview as ProjectOverviewModel } 
 import type { Decision } from "../../types";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardTaskLabeler } from "../contexts/ProjectContext";
 import { useProjectReleases } from "../contexts/WorkspaceContext";
 import { APP_PAGES, localizedAppPage } from "../lib/app-pages";
 import { readRememberedTaskLayout, TASK_LAYOUT_PATHS } from "../lib/task-view";
@@ -174,6 +175,7 @@ function ProjectRecentlyCompletedSection({
 	dateFormat?: string;
 }) {
 	const { t } = useI18n();
+	const labelTask = useBoardTaskLabeler();
 	const terminalStatus = overview.workflow.at(-1);
 	const recentlyCompleted = overview.recentlyCompleted ?? [];
 	const boardDoneCount = overview.boardDoneCount ?? 0;
@@ -199,6 +201,7 @@ function ProjectRecentlyCompletedSection({
 						<CompletedTaskRow
 							key={task.id}
 							task={task}
+							labelId={labelTask(task)}
 							workflow={overview.workflow}
 							dateFormat={dateFormat}
 						/>
@@ -254,6 +257,7 @@ export default function ProjectOverview({
 }: ProjectOverviewProps) {
 	const { apiClient, canWrite } = useBrowserAccess();
 	const showReleases = useProjectReleases();
+	const labelTask = useBoardTaskLabeler();
 	const { t } = useI18n();
 	const [overview, setOverview] = useState<ProjectOverviewModel | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -343,12 +347,14 @@ export default function ProjectOverview({
 									heading={t("overview.inProgress")}
 									emptyLabel={t("overview.nothingInProgress")}
 									tasks={overview.inProgress}
+									labelTask={labelTask}
 									workflow={overview.workflow}
 								/>
 								<OverviewTaskColumn
 									heading={t("overview.upNext")}
 									emptyLabel={t("overview.noTasksUpNext")}
 									tasks={overview.upNext}
+									labelTask={labelTask}
 									totalCount={overview.upNextTotal}
 									moreTo={`${tasksPath}?ready=true`}
 									workflow={overview.workflow}

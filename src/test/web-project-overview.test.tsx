@@ -70,13 +70,17 @@ async function waitFor(predicate: () => boolean, label: string) {
 async function setupOverviewServerFixture(): Promise<void> {
 	projectRoot = await createTestDirOutsideRepository("project-overview");
 	await mkdir(join(projectRoot, "backlog"), { recursive: true });
-	await writeFile(join(projectRoot, "backlog", "config.yml"), "project_name: Overview QA\nfilesystem_only: true\n");
+	await writeFile(
+		join(projectRoot, "backlog", "config.yml"),
+		"project_name: Overview QA\nfilesystem_only: true\nboard_projects: [{key: sample, name: Sample, code: LONGSAMPLEPROJECTCODE}]\n",
+	);
 	const core = new Core(projectRoot, { enableWatchers: false });
 
 	const active = await core.createTaskFromInput(
 		{
 			title: "Implement regional failover",
 			status: "In Progress",
+			projectKey: "sample",
 			assignee: ["@alex"],
 			acceptanceCriteria: [
 				{ text: "Detect region outage", checked: true },
@@ -92,13 +96,14 @@ async function setupOverviewServerFixture(): Promise<void> {
 	);
 
 	for (let index = 1; index <= 6; index++) {
-		await core.createTaskFromInput({ title: `Ready queue item ${index}`, status: "To Do" }, false);
+		await core.createTaskFromInput({ title: `Ready queue item ${index}`, status: "To Do", projectKey: "sample" }, false);
 	}
 
 	const olderDone = await core.createTaskFromInput(
 		{
 			title: "Older completed migration",
 			status: "Done",
+			parentTaskId: active.task.id,
 			finalSummary: "- Migrated **legacy** schema\n- Extra detail line",
 		},
 		false,
@@ -113,6 +118,7 @@ async function setupOverviewServerFixture(): Promise<void> {
 		{
 			title: "Latest completed rollout",
 			status: "Done",
+			projectKey: "sample",
 			finalSummary: "## Shipped `label-based` document filters",
 		},
 		false,
@@ -330,6 +336,19 @@ it("serves standalone /api/overview, navigates to Overview on BrandMark click, t
 
 	// In progress, Up next (+1 more ready link), Recently completed (ordered by recency with clean summary preview), and header actions.
 	expect(container.querySelector('a[href="/board?ready=true"]')?.textContent).toBe("+1 more");
+	const taskRow = (selector: string, title: string) => {
+		const task = overviewJson.tasks.find((candidate) => candidate.title === title)!;
+		const row = [...container.querySelectorAll<HTMLAnchorElement>(selector)].find((link) => link.textContent?.includes(title));
+		const label = row?.querySelector(".overview-task-id--masked");
+		expect(label?.textContent).toBe(`LONGSAMPLEPROJECTCODE-${task.id.split("-")[1]}`);
+		expect(label?.classList.contains("truncate")).toBe(false);
+		expect(row?.getAttribute("href")).toStartWith(`/board/${task.id}/`);
+		return task;
+	};
+	taskRow(".overview-task", "Implement regional failover");
+	taskRow(".overview-task", "Ready queue item 1");
+	const completedChild = taskRow(".overview-completed", "Older completed migration");
+	expect(completedChild.id).toContain(".");
 	const completedRows = [...container.querySelectorAll(".overview-completed")].map((row) => row.textContent ?? "");
 	expect(completedRows).toHaveLength(2);
 	expect(completedRows[0]).toContain("Latest completed rollout");
