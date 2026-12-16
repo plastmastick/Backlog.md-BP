@@ -1937,6 +1937,192 @@ describe("task detail routes", () => {
 		},
 	);
 
+	it("keeps the newer board project when an earlier Settings save responds after leaving Settings", async () => {
+		const alpha = { key: "alpha", name: "Sample Alpha", code: "ALP" };
+		const beta = { key: "beta", name: "Sample Beta", code: "BET" };
+		boardProjects = [alpha];
+		const query = "?project=beta&lane=milestone";
+		const container = await renderApp(`/tasks${query}`);
+		const settingsLink = container.querySelector("a[href='/settings']");
+		if (!settingsLink) throw new Error("Missing Settings link");
+		await click(settingsLink, [expectFetch("Settings config", "/api/config")]);
+		const port = container.querySelector<HTMLInputElement>("#defaultPort");
+		if (!port) throw new Error("Missing Settings port input");
+		await setInputValue(port, "7342");
+		const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save");
+		if (!save) throw new Error("Missing Save button");
+		const put = new FetchOperation("delayed Settings save", [
+			{
+				label: "PUT config",
+				match: (url, init) => url.pathname === "/api/config" && init?.method === "PUT",
+				manual: true,
+			},
+		]);
+		await click(save);
+		put.finish();
+		const payload = JSON.parse(String(put.calls[0]?.init?.body));
+		expect(payload.defaultPort).toBe(7342);
+		expect(payload).not.toHaveProperty("boardProjects");
+
+		const returned = nextHistoryChange("/tasks");
+		await act(async () => {
+			window.history.back();
+			await returned;
+		});
+		expect(window.location.search).toBe(query);
+		const sampleCard = tasks[0];
+		if (!sampleCard) throw new Error("Missing sample task");
+		const betaCard = { ...sampleCard, id: "BACK-202", title: "Sample Beta card", projectKey: beta.key };
+		const latest = new FetchOperation("newer config broadcast", [
+			expectFetch("GET config", "/api/config", { manual: true }),
+			expectFetch("search", "/api/search", { manual: true }),
+		]);
+		await act(async () => getAppDataWebSocket().deliver("config-updated"));
+		await act(async () => {
+			latest.respond("GET config", json({ ...defaultConfig, defaultPort: 7342, boardProjects: [alpha, beta] }));
+			latest.respond("search", json([...searchResults, { type: "task", task: betaCard, score: 1 }]));
+			await latest.settle("GET config", "search");
+		});
+		latest.finish();
+		const boardLink = container.querySelector("nav[aria-label='Layout'] a[href^='/board']");
+		if (!boardLink) throw new Error("Missing Board layout link");
+		await click(boardLink);
+		const board = () => ({
+			address: window.location.pathname + window.location.search,
+			cards: Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent),
+		});
+		const expected = { address: `/board${query}`, cards: [betaCard.title] };
+		expect(board()).toEqual(expected);
+
+		const reconcile = new FetchOperation("read after the delayed Settings response", [
+			expectFetch("GET config", "/api/config", { manual: true }),
+			expectFetch("search", "/api/search", { manual: true }),
+		]);
+		await act(async () => {
+			put.respond("PUT config", json({ ...defaultConfig, defaultPort: 7342, boardProjects: [alpha] }));
+			await put.settle("PUT config");
+		});
+		expect(board()).toEqual(expected);
+		await act(async () => {
+			reconcile.respond("GET config", json({ ...defaultConfig, defaultPort: 7342, boardProjects: [alpha, beta] }));
+			reconcile.respond("search", json([...searchResults, { type: "task", task: betaCard, score: 1 }]));
+			await reconcile.settle("GET config", "search");
+		});
+		reconcile.finish();
+		expect(board()).toEqual(expected);
+	});
+
+	it.each(["success", "error"] as const)(
+		"keeps the board project when a later GET completed before Settings saved it (%s)",
+		async (outcome) => {
+			const alpha = { key: "alpha", name: "Sample Alpha", code: "ALP" };
+			const beta = { key: "beta", name: "Sample Beta", code: "BET" };
+			boardProjects = [alpha];
+			const query = "?project=beta&lane=milestone";
+			const container = await renderApp(`/tasks${query}`);
+			const settingsLink = container.querySelector("a[href='/settings']");
+			if (!settingsLink) throw new Error("Missing Settings link");
+			await click(settingsLink, [expectFetch("Settings config", "/api/config")]);
+			const add = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Add project");
+			if (!add) throw new Error("Missing Add project button");
+			await click(add);
+			for (const [field, value] of Object.entries(beta)) {
+				const input = container.querySelector<HTMLInputElement>(`#board-project-1-${field}`);
+				if (!input) throw new Error(`Missing new project field: ${field}`);
+				await setInputValue(input, value);
+			}
+			const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save");
+			if (!save) throw new Error("Missing Save button");
+			const put = new FetchOperation("delayed project creation", [
+				{
+					label: "PUT config",
+					match: (url, init) => url.pathname === "/api/config" && init?.method === "PUT",
+					manual: true,
+				},
+			]);
+			await click(save);
+			put.finish();
+			expect(JSON.parse(String(put.calls[0]?.init?.body)).boardProjects).toEqual([alpha, beta]);
+			await travel("back");
+			const socket = getAppDataWebSocket();
+			await runOperation("read before project creation", [expectFetch("GET config", "/api/config")], () =>
+				socket.deliver("config-updated"),
+			);
+			const savedConfig = { ...defaultConfig, boardProjects: [alpha, beta] };
+			const reconcile = new FetchOperation("post-save read without a broadcast", [
+				expectFetch("GET config", "/api/config", { manual: true, settleOn: outcome === "error" ? "response" : "body" }),
+				expectFetch("search", "/api/search", { manual: true }),
+			]);
+			await act(async () => {
+				put.respond("PUT config", json(savedConfig));
+				await put.settle("PUT config");
+			});
+			reconcile.finish();
+			const boardLink = container.querySelector("nav[aria-label='Layout'] a[href^='/board']");
+			if (!boardLink) throw new Error("Missing Board layout link");
+			await click(boardLink);
+			expect(window.location.pathname + window.location.search).toBe(`/board${query}`);
+			expect(reconcile.calls.filter((call) => call.url === "/api/config")).toHaveLength(1);
+
+			const sampleCard = tasks[0];
+			if (!sampleCard) throw new Error("Missing sample task");
+			const betaCard = { ...sampleCard, id: "BACK-202", title: "Sample Beta card", projectKey: beta.key };
+			await act(async () => {
+				reconcile.respond("search", json([...searchResults, { type: "task", task: betaCard, score: 1 }]));
+				reconcile.respond(
+					"GET config",
+					outcome === "success" ? json(savedConfig) : json({ error: "Unavailable" }, 400),
+				);
+				await reconcile.settle("GET config", "search");
+			});
+			expect(window.location.search).toBe(query);
+			if (outcome === "success") {
+				const titles = Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent);
+				expect(titles).toEqual([betaCard.title]);
+			} else {
+				expect(container.textContent).toContain("Failed to load tasks");
+			}
+		},
+	);
+
+	it("applies a successful Settings save without waiting for a broadcast or accepting an older GET", async () => {
+		const container = await renderApp("/settings");
+		const name = container.querySelector<HTMLInputElement>("#projectName");
+		const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save");
+		if (!name || !save) throw new Error("Missing Settings name or Save button");
+		const earlierLoad = new FetchOperation("older config refresh", [
+			expectFetch("GET config", "/api/config", { manual: true }),
+		]);
+		await act(async () => getAppDataWebSocket().deliver("config-updated"));
+		earlierLoad.finish();
+
+		const projectName = "Renamed sample board";
+		await setInputValue(name, projectName);
+		const put = new FetchOperation("Settings save", [
+			{
+				label: "PUT config",
+				match: (url, init) => url.pathname === "/api/config" && init?.method === "PUT",
+				manual: true,
+			},
+		]);
+		await click(save);
+		await act(async () => {
+			put.respond("PUT config", json({ ...defaultConfig, projectName }));
+			await put.settle("PUT config");
+		});
+		put.finish();
+		expect(container.textContent).toContain("Settings saved successfully!");
+		expect(save.disabled).toBe(true);
+		expect(document.title).toBe(`${projectName} - Task Management`);
+		expect(put.calls.filter((call) => call.url === "/api/config").map((call) => call.init?.method)).toEqual(["PUT"]);
+
+		await act(async () => {
+			earlierLoad.respond("GET config", json(defaultConfig));
+			await earlierLoad.settle("GET config");
+		});
+		expect(document.title).toBe(`${projectName} - Task Management`);
+	});
+
 	it("keeps the record Back stack and defers project cleanup until all panels close", async () => {
 		linkedDoc = {
 			id: "doc-1",
