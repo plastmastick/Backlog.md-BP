@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fsPromises from "node:fs/promises";
 import { mkdir, readdir, stat, utimes } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { $ } from "bun";
 import { FileSystem } from "../file-system/operations.ts";
 import { parseMarkdown } from "../markdown/parser.ts";
@@ -795,6 +795,80 @@ describe("BacklogServer task roles", () => {
 			"To Do",
 			"In Progress",
 		]);
+	});
+
+	it("keeps a board drop into Draft in tasks with the same ID and history when draft actions are hidden", async () => {
+		const configPath = filesystem.configFilePath;
+		const source = await Bun.file(configPath).text();
+		await Bun.write(
+			configPath,
+			`${source.replace(/^statuses: .*$/m, 'statuses: ["Draft", "To Do", "In Progress", "Done"]')}web_hide_draft_actions: true\n`,
+		);
+		const created = await request("/api/tasks", "POST", { title: "Sample card", status: "To Do" });
+		expect(created.status).toBe(201);
+		const { id, statusHistory } = (await created.json()) as Task;
+		const original = await filesystem.loadTask(id);
+		if (!original?.filePath || !statusHistory) throw new Error("Missing fixture task path or history");
+		expect(dirname(original.filePath)).toBe(filesystem.tasksDir);
+		expect(statusHistory).toMatchObject([{ status: "To Do", initial: true }]);
+		const draftsDir = await filesystem.getDraftsDir();
+		const draftsBefore = await readdir(draftsDir);
+
+		const moved = await request("/api/tasks/reorder", "POST", {
+			taskId: id,
+			targetStatus: "Draft",
+			orderedTaskIds: [id],
+		});
+		expect(moved.status).toBe(200);
+		expect(await moved.json()).toMatchObject({ success: true, task: { id, status: "Draft" } });
+		expect(await filesystem.loadTask(id)).toMatchObject({
+			id,
+			status: "Draft",
+			filePath: original.filePath,
+			statusHistory: [...statusHistory, { status: "Draft", enteredAt: expect.any(String) }],
+		});
+		expect(await readdir(draftsDir)).toEqual(draftsBefore);
+	});
+
+	it.each([true, false])("reads YAML-only draft visibility %s after editor and port saves", async (hidden) => {
+		const route = "/api/config";
+		const path = filesystem.configFilePath;
+		await Bun.write(path, `${await Bun.file(path).text()}web_hide_draft_actions: ${hidden}\n`);
+		const before = await request(route);
+		expect(before.status).toBe(200);
+		expect(await before.json()).toMatchObject({ webHideDraftActions: hidden });
+
+		const editor = "git --version";
+		const result = await $`bun ${CLI_PATH} config set defaultEditor ${editor}`.cwd(root).quiet().nothrow();
+		expect(result.exitCode, result.stderr.toString()).toBe(0);
+		const afterEditor = await request(route);
+		expect(afterEditor.status).toBe(200);
+		expect(await afterEditor.json()).toMatchObject({ defaultEditor: editor, webHideDraftActions: hidden });
+
+		const saved = await request(route, "PUT", { defaultPort: 7342 });
+		expect(saved.status).toBe(200);
+		expect(await saved.json()).toMatchObject({ defaultPort: 7342, webHideDraftActions: hidden });
+		const ignored = await request(route, "PUT", { webHideDraftActions: !hidden, web_hide_draft_actions: !hidden });
+		expect(ignored.status).toBe(200);
+		const stored = Bun.YAML.parse(await Bun.file(path).text()) as Record<string, unknown>;
+		expect(stored).toMatchObject({ default_port: 7342, default_editor: editor, web_hide_draft_actions: hidden });
+	});
+
+	it("omits missing and non-boolean YAML draft visibility without losing other settings", async () => {
+		const route = "/api/config";
+		const path = filesystem.configFilePath;
+		const source = await Bun.file(path).text();
+		for (const value of [undefined, '"true"', '"false"', "null", "1", "[true]", "{enabled: true}"]) {
+			await Bun.write(
+				path,
+				`${source}default_port: 7342\n${value === undefined ? "" : `web_hide_draft_actions: ${value}\n`}`,
+			);
+			const response = await request(route);
+			expect(response.status).toBe(200);
+			const config = await response.json();
+			expect(config).toMatchObject({ defaultPort: 7342, statuses: ["To Do", "In Progress", "Done"] });
+			expect(config).not.toHaveProperty("webHideDraftActions");
+		}
 	});
 
 	it("returns the last valid settings if an external edit is invalid, and reads the next valid edit", async () => {
