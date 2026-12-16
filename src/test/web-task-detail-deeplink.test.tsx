@@ -3,7 +3,7 @@ import { JSDOM } from "jsdom";
 import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { DuplicateRepairPlan } from "../core/duplicate-task-repair.ts";
-import type { BoardProject, SearchResult, Task } from "../types/index.ts";
+import type { BoardProject, Document, SearchResult, Task } from "../types/index.ts";
 import { buildDependencyGraph } from "../utils/dependency-graph.ts";
 import { isValidTaskId, resolveTaskById } from "../utils/task-id.ts";
 import App from "../web/App.tsx";
@@ -84,6 +84,7 @@ let activeRoot: Root | null = null;
 let activeDom: JSDOM | null = null;
 let participantDirectory: string[] | null = [];
 let boardProjects: BoardProject[] | undefined;
+let linkedDoc: Document | undefined;
 let taskTypeColors: Record<string, string> | undefined;
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
@@ -93,6 +94,8 @@ const originalCustomEvent = globalThis.CustomEvent;
 const originalElement = globalThis.Element;
 const originalHTMLElement = globalThis.HTMLElement;
 const originalNode = globalThis.Node;
+const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
 
 const emptyDuplicatePlan = (): DuplicateRepairPlan => ({
 	groups: [],
@@ -391,12 +394,12 @@ const resolveMockResponse = async (url: URL): Promise<Response> => {
 			return json({ ...defaultConfig, boardProjects, taskTypeColors });
 		}
 		if (url.pathname === "/api/search") {
-			return json(
-				url.searchParams.has("query")
-					? searchResults.map((result) => ({ ...result, score: 0.1 }))
-					: searchResults,
-			);
+			const results: SearchResult[] = linkedDoc
+				? [...searchResults, { type: "document", document: linkedDoc, score: 1 }]
+				: searchResults;
+			return json(url.searchParams.has("query") ? results.map((result) => ({ ...result, score: 0.1 })) : results);
 		}
+		if (linkedDoc && url.pathname === `/api/docs/${linkedDoc.id}`) return json(linkedDoc);
 		if (url.pathname === "/api/milestones" || url.pathname === "/api/milestones/archived") {
 			return json([]);
 		}
@@ -413,7 +416,9 @@ const resolveMockResponse = async (url: URL): Promise<Response> => {
 			}
 			const resolution = resolveTaskById(tasks, routeId);
 			if (resolution.status === "found") {
-				return json(resolution.task);
+				return json(
+					linkedDoc ? { ...resolution.task, description: `See ${linkedDoc.id} for details.` } : resolution.task,
+				);
 			}
 			if (resolution.status === "invalid") {
 				return json({ error: `Invalid task ID: ${routeId}` }, 400);
@@ -453,6 +458,8 @@ const setupDom = (path: string) => {
 	globalThis.Element = activeDom.window.Element;
 	globalThis.HTMLElement = activeDom.window.HTMLElement;
 	globalThis.Node = activeDom.window.Node;
+	globalThis.requestAnimationFrame = activeDom.window.requestAnimationFrame.bind(activeDom.window);
+	globalThis.cancelAnimationFrame = activeDom.window.cancelAnimationFrame.bind(activeDom.window);
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 	window.matchMedia = () =>
@@ -724,6 +731,7 @@ const waitForIndicatorExit = () =>
 afterEach(async () => {
 	participantDirectory = [];
 	boardProjects = undefined;
+	linkedDoc = undefined;
 	taskTypeColors = undefined;
 	const fetchErrors: Error[] = [];
 	controlledTimerCleanup?.();
@@ -755,6 +763,8 @@ afterEach(async () => {
 	globalThis.Element = originalElement;
 	globalThis.HTMLElement = originalHTMLElement;
 	globalThis.Node = originalNode;
+	globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+	globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
 	FakeWebSocket.instances = [];
 	if (fetchErrors.length > 0) throw new AggregateError(fetchErrors, "Fetch mock lifecycle verification failed");
 });
@@ -1849,6 +1859,117 @@ describe("task detail routes", () => {
 			"direct filtered board close",
 		);
 		expect(window.location.search).toBe("?type=Bug&lane=none");
+	});
+
+	it.each(["added", "unknown", "failed"] as const)(
+		"defers board project cleanup during a config refresh (%s)",
+		async (outcome) => {
+			boardProjects = [{ key: "alpha", name: "Sample Alpha", code: "ALP" }];
+			const query = "?project=beta&lane=milestone";
+			const container = await renderApp(`/tasks${query}`);
+			const boardLink = container.querySelector("nav[aria-label='Layout'] a[href^='/board']");
+			if (!boardLink) throw new Error("Missing Board layout link");
+			const betaTask: Task = {
+				id: "BACK-202",
+				title: "Sample Beta card",
+				status: "In Progress",
+				assignee: [],
+				labels: [],
+				dependencies: [],
+				createdDate: "2026-07-10",
+				projectKey: "beta",
+			};
+			const socket = getAppDataWebSocket();
+			const staleRefresh =
+				outcome === "added"
+					? new FetchOperation("superseded board catalog", [expectFetch("config", "/api/config", { manual: true })])
+					: null;
+			if (staleRefresh) {
+				await act(async () => socket.deliver("config-updated"));
+				staleRefresh.finish();
+			}
+			const refresh = new FetchOperation("delayed board catalog", [
+				expectFetch("config", "/api/config", { manual: true, settleOn: outcome === "failed" ? "response" : "body" }),
+				expectFetch("tasks", "/api/search", { manual: true }),
+			]);
+			await act(async () => socket.deliver("config-updated"));
+			await act(async () => {
+				refresh.respond("tasks", json([...searchResults, { type: "task", task: betaTask, score: 1 }]));
+				await refresh.settle("tasks");
+			});
+			await click(boardLink);
+			const pendingAddress = window.location.pathname + window.location.search;
+			let queryAfterStaleResponse: string | undefined;
+			if (staleRefresh) {
+				await act(async () => {
+					staleRefresh.respond("config", json({ ...defaultConfig, boardProjects }));
+					await staleRefresh.settle("config");
+				});
+				queryAfterStaleResponse = window.location.search;
+			}
+			await act(async () => {
+				refresh.respond(
+					"config",
+					outcome === "failed"
+						? json({ error: "Sample catalog unavailable" }, 400)
+						: json({
+								...defaultConfig,
+								boardProjects:
+									outcome === "added"
+										? [...(boardProjects ?? []), { key: "beta", name: "Sample Beta", code: "BET" }]
+										: boardProjects,
+							}),
+				);
+				await refresh.settle("config");
+			});
+			refresh.finish();
+			expect(pendingAddress).toBe(`/board${query}`);
+			if (staleRefresh) expect(queryAfterStaleResponse).toBe(query);
+			expect(window.location.search).toBe(outcome === "unknown" ? "?lane=milestone" : query);
+			if (outcome === "failed") {
+				expect(container.textContent).toContain("Failed to load tasks");
+			} else {
+				const titles = Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent);
+				expect(titles).toContain(betaTask.title);
+				if (outcome === "added") expect(titles).toEqual([betaTask.title]);
+				else expect(titles).toHaveLength(tasks.length + 1);
+			}
+		},
+	);
+
+	it("keeps the record Back stack and defers project cleanup until all panels close", async () => {
+		linkedDoc = {
+			id: "doc-1",
+			title: "Sample guide",
+			path: "doc-1 - Sample-guide.md",
+			createdDate: "2026-07-10",
+			rawContent: "Use the sample guide.",
+		};
+		const query = "?project=unknown&lane=milestone";
+		const container = await renderApp(`/board${query}&task=BACK-101`);
+		const taskPanel = taskPageOf(container);
+		expect(window.location.search).toBe(`${query}&task=BACK-101`);
+		const docLink = Array.from(taskPanel?.querySelectorAll("a") ?? []).find((link) => link.textContent === "doc-1");
+		if (!docLink) throw new Error("Missing linked document in task panel");
+		await click(docLink, [expectFetch("document", "/api/docs/doc-1")]);
+		const panel = container.querySelector("article[aria-label='doc-1']");
+		expect(panel?.textContent).toContain("Sample guide");
+		const back = Array.from(panel?.querySelectorAll("button") ?? []).find((button) =>
+			button.textContent?.includes("Back to BACK-101"),
+		);
+		expect({ query: window.location.search, hasBack: Boolean(back) }).toEqual({
+			query: `${query}&doc=doc-1`,
+			hasBack: true,
+		});
+		if (!back) throw new Error("Missing Back to task action");
+		await click(back, [expectFetch("returned task", "/api/task/BACK-101")]);
+		expect(window.location.search).toBe(`${query}&task=BACK-101`);
+		expect(container.querySelector("article[aria-label='doc-1']")).toBeNull();
+		const close = taskPageOf(container)?.querySelector("button[aria-label='Close task']");
+		if (!close) throw new Error("Missing Close task action");
+		await click(close);
+		expect(window.location.pathname + window.location.search).toBe("/board?lane=milestone");
+		expect(taskPageOf(container)).toBeNull();
 	});
 
 	it("keeps the latest config and tasks when overlapping refreshes resolve out of order", async () => {

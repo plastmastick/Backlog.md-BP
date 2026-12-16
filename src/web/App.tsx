@@ -135,6 +135,7 @@ export function AppContent({
   const [statuses, setStatuses] = useState<string[]>([]);
   const [availableLabels, setAvailableLabels] = useState<string[]>([]);
   const [config, setConfig] = useState<BacklogConfig | null>(null);
+  const [projectCatalogCurrent, setProjectCatalogCurrent] = useState(false);
   const availableTypes = React.useMemo(() => getTaskTypeValues(config), [config]);
   const [milestoneEntities, setMilestoneEntities] = useState<Milestone[]>([]);
   const [archivedMilestones, setArchivedMilestones] = useState<Milestone[]>([]);
@@ -266,6 +267,8 @@ export function AppContent({
 	protocolOnlyLoadingRef.current = false;
 		pendingDataRequestRef.current = requestId;
 		pendingScopeRankRef.current = 2;
+		// The cached catalog can stay visible during refresh, but it cannot invalidate a URL key.
+		setProjectCatalogCurrent(false);
 		try {
 			// Show the blocking skeleton only before the first successful load; later
 			// refreshes keep the current content on screen and update it in place.
@@ -300,6 +303,7 @@ export function AppContent({
 
       applySearchResults(searchResults);
       hasLoadedDataRef.current = true;
+      setProjectCatalogCurrent(true);
 
       if (canWrite) {
         void apiClient.fetchDuplicateTaskRepairPlan().then((duplicatePlan) => {
@@ -719,6 +723,7 @@ export function AppContent({
       availableTypes={availableTypes}
       isLoading={isLoading}
       loadError={loadError}
+      projectCatalogCurrent={projectCatalogCurrent}
       hideEmptyColumns={config?.hideEmptyColumns ?? false}
       dateFormat={config?.dateFormat}
       onOpenTask={handleOpenTask}

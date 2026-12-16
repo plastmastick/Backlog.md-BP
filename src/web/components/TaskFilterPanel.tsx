@@ -1,4 +1,4 @@
-import type { Milestone } from "../../types";
+import type { BoardProject, Milestone } from "../../types";
 import { getPriorityOptions } from "../../utils/priority-config.ts";
 import { TASK_ROLE_FIELDS } from "../../utils/task-roles.ts";
 import { useI18n } from "../contexts/I18nContext";
@@ -18,6 +18,7 @@ interface TaskFilterPanelProps {
 	labels: string[];
 	types: string[];
 	priorities?: string[];
+	boardProjects?: readonly BoardProject[];
 	/** Milestone IDs to offer, named through `milestoneEntities`. */
 	milestones: string[];
 	milestoneEntities: Milestone[];
@@ -83,6 +84,7 @@ export default function TaskFilterPanel({
 	labels,
 	types,
 	priorities,
+	boardProjects,
 	milestones,
 	milestoneEntities,
 }: TaskFilterPanelProps) {
@@ -167,10 +169,22 @@ export default function TaskFilterPanel({
 				value={filters.milestone}
 				options={[
 					{ value: NO_MILESTONE, label: t("tasks.noMilestone") },
-					...milestones.map((milestone) => ({ value: milestone, label: getMilestoneLabel(milestone, milestoneEntities) })),
+					...milestones.map((milestone) => ({
+						value: milestone,
+						label: getMilestoneLabel(milestone, milestoneEntities),
+					})),
 				]}
 				onChange={(milestone) => onChange({ milestone })}
 			/>
+			{boardProjects && boardProjects.length > 0 && (
+				<FilterSelect
+					name={t("common.project")}
+					label={t("tasks.filterByProject")}
+					value={filters.projectKey ?? ""}
+					options={boardProjects.map(({ key, name, code }) => ({ value: key, label: `${name} (${code})` }))}
+					onChange={(projectKey) => onChange({ projectKey })}
+				/>
+			)}
 		</div>
 	);
 }
