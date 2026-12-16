@@ -603,6 +603,8 @@ export interface BacklogConfig {
 	taskResolutionStrategy?: "most_recent" | "most_progressed";
 	defaultEditor?: string;
 	autoOpenBrowser?: boolean;
+	/** YAML-only option for hiding draft shortcuts on a standalone live board. */
+	webHideDraftActions?: boolean;
 	defaultPort?: number;
 	/** Manually configured browser listening hostname. Defaults to 127.0.0.1; remote interfaces expose the unauthenticated API. */
 	browserHostname?: string;

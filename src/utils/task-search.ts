@@ -42,6 +42,7 @@ export interface TaskFilterOptions {
 	excludeStatus?: string | string[];
 	type?: string | string[];
 	priority?: string | string[];
+	projectKey?: string;
 	assignee?: string | string[];
 	unassigned?: boolean;
 	roles?: Partial<Record<keyof TaskRoles, string[]>>;
@@ -149,6 +150,9 @@ export function createTaskFilterMatcher(options: TaskFilterOptions, corpus: Task
 		const types = options.type;
 		checks.push((task) => matchesTaskTypeFilter(task.type, types));
 	}
+
+	const projectKey = options.projectKey;
+	if (projectKey) checks.push((task) => task.projectKey === projectKey);
 
 	const priorities = new Set(
 		toList(options.priority)

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -6,14 +6,22 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { withReadiness } from "../core/task-detail.ts";
 import type { BacklogConfig, Milestone, Task } from "../types/index.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
-import TasksPage from "../web/components/TasksPage.tsx";
 import MilestonesPage from "../web/components/MilestonesPage.tsx";
+import TasksPage from "../web/components/TasksPage.tsx";
+import { AddressBarLocationProvider } from "../web/contexts/AddressBarLocationContext.tsx";
+import { BrowserAccessProvider } from "../web/contexts/BrowserAccessContext.tsx";
 import { I18nProvider, useI18n } from "../web/contexts/I18nContext.tsx";
 import { ProjectProvider } from "../web/contexts/ProjectContext.tsx";
 import { apiClient } from "../web/lib/api.ts";
 import type { TaskLayout } from "../web/lib/task-view.ts";
 import { pinTimeZone } from "./pin-timezone.ts";
-import { comboboxValue, findCombobox, readComboboxChoices, selectComboboxOption } from "./react-dom-input.ts";
+import {
+	comboboxValue,
+	findCombobox,
+	readComboboxChoices,
+	selectComboboxOption,
+	setNativeInputValue,
+} from "./react-dom-input.ts";
 import { ORDER_FIXTURE_PRIORITIES, ORDER_FIXTURE_TASKS } from "./task-list-order-fixture.ts";
 
 const STATUSES = ["To Do", "In Progress", "Done"];
@@ -77,11 +85,14 @@ interface PageOptions {
 	priorities?: string[];
 	types?: string[];
 	isLoading?: boolean;
+	loadError?: Error;
+	config?: BacklogConfig;
+	scope?: "workspace" | "export";
+	background?: string;
 	dateFormat?: string;
 	onRefreshData?: () => Promise<void>;
 	onTasksUpdated?: (tasks: Task[], requestTask: Task) => void;
 	onOpenTask?: (task: Task) => void;
-	config?: BacklogConfig;
 }
 
 let activeRoot: Root | null = null;
@@ -95,6 +106,7 @@ const renderPage = (path: string, options: PageOptions = {}): HTMLElement => {
 	const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
 		url: `http://localhost${path}`,
 	});
+	Object.assign(dom.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 	globalThis.window = dom.window as unknown as Window & typeof globalThis;
 	globalThis.document = dom.window.document as unknown as Document;
@@ -113,6 +125,7 @@ const renderTaskRoutes = (options: PageOptions) => {
 			layout={layout}
 			tasks={options.tasks ?? TASKS}
 			statuses={options.statuses ?? STATUSES}
+			boardStatusGroups={options.config?.boardStatusGroups}
 			availableLabels={["Bug", "docs", "enhancement"]}
 			milestones={MILESTONES.map((milestone) => milestone.id)}
 			milestoneEntities={MILESTONES}
@@ -120,7 +133,9 @@ const renderTaskRoutes = (options: PageOptions) => {
 			availablePriorities={options.priorities}
 			availableTypes={options.types ?? TYPES}
 			isLoading={options.isLoading ?? false}
-			hideEmptyColumns={false}
+			loadError={options.loadError}
+			projectCatalogCurrent={!options.isLoading && !options.loadError}
+			hideEmptyColumns={options.config?.hideEmptyColumns ?? false}
 			dateFormat={options.dateFormat}
 			onOpenTask={options.onOpenTask ?? (() => {})}
 			onNewTask={() => {}}
@@ -133,13 +148,32 @@ const renderTaskRoutes = (options: PageOptions) => {
 			<BrowserRouter>
 				<I18nProvider initialPreference={options.language ?? "en"}>
 					{options.switchLanguage && <SetRussian />}
-					<ProjectProvider config={options.config ?? null}>
-						<Routes>
-							<Route path="/tasks" element={page("list")} />
-							<Route path="/board" element={page("board")} />
-							<Route path="/milestones" element={<MilestonesPage tasks={options.tasks ?? TASKS} statuses={STATUSES} milestoneEntities={MILESTONES} archivedMilestones={[]} />} />
-						</Routes>
-					</ProjectProvider>
+					<BrowserAccessProvider
+						projectId={options.scope === "workspace" ? "sample-checkout" : undefined}
+						snapshot={
+							options.scope === "export" && options.config ? { version: "sample", config: options.config } : undefined
+						}
+					>
+						<ProjectProvider config={options.config ?? null}>
+							<AddressBarLocationProvider>
+								<Routes location={options.background}>
+									<Route path="/tasks" element={page("list")} />
+									<Route path="/board" element={page("board")} />
+									<Route
+										path="/milestones"
+										element={
+											<MilestonesPage
+												tasks={options.tasks ?? TASKS}
+												statuses={options.statuses ?? STATUSES}
+												milestoneEntities={MILESTONES}
+												archivedMilestones={[]}
+											/>
+										}
+									/>
+								</Routes>
+							</AddressBarLocationProvider>
+						</ProjectProvider>
+					</BrowserAccessProvider>
 				</I18nProvider>
 			</BrowserRouter>,
 		);
@@ -155,9 +189,9 @@ afterEach(() => {
 	}
 });
 
-const click = async (element: Element) => {
+const click = async (element: Element, options?: MouseEventInit) => {
 	await act(async () => {
-		element.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+		element.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ...options }));
 		await Promise.resolve();
 	});
 };
@@ -168,11 +202,7 @@ const setSelectValue = async (select: HTMLElement, value: string) => {
 
 const typeInto = async (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
 	await act(async () => {
-		const prototype = input instanceof window.HTMLTextAreaElement
-			? window.HTMLTextAreaElement.prototype
-			: window.HTMLInputElement.prototype;
-		Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(input, value);
-		input.dispatchEvent(new window.Event("input", { bubbles: true }));
+		setNativeInputValue(input, value);
 		await Promise.resolve();
 	});
 };
@@ -787,6 +817,229 @@ describe("Tasks page list", () => {
 		expect(markNames("TASK-2")).toEqual(["No priority", "To Do"]);
 		expect(row("TASK-2").textContent).toContain("Branch: feature/login");
 	});
+});
+
+describe("Standalone board project filter", () => {
+	const config: BacklogConfig = {
+		projectName: "Sample board",
+		statuses: STATUSES,
+		labels: [],
+		dateFormat: "yyyy-mm-dd",
+		boardProjects: [
+			{ key: "beta", name: "Sample Beta", code: "BET" },
+			{ key: "Alpha", name: "Sample Alpha", code: "ALP" },
+			{ key: "empty", name: "Sample Empty", code: "EMP" },
+		],
+	};
+	const tasks = [
+		createTask({ id: "TASK-301", title: "Orchard intake", projectKey: "Alpha", milestone: "m-1" }),
+		createTask({
+			id: "TASK-302",
+			title: "Orchard review",
+			projectKey: "Alpha",
+			milestone: "m-1",
+			status: "In Progress",
+		}),
+		createTask({ id: "TASK-303", title: "Orchard follow-up", projectKey: "beta", milestone: "m-2", status: "Review" }),
+		createTask({ id: "TASK-304", title: "Invoice follow-up", projectKey: "Alpha", milestone: "m-2", status: "Done" }),
+		createTask({ id: "TASK-305", title: "Orchard legacy", status: "Done" }),
+		createTask({ id: "TASK-306", title: "Orchard legacy key", projectKey: "alpha", status: "Done" }),
+		createTask({ id: "TASK-307", title: "Invoice draft", projectKey: "beta", milestone: "m-1", status: "In Progress" }),
+	].map((task) => ({ ...task, labels: ["sample"] }));
+	const statuses = ["To Do", "In Progress", "Review", "Done"];
+	const filterButton = (container: HTMLElement) => {
+		const trigger = container.querySelector("button[aria-controls='task-filters']");
+		if (!trigger) throw new Error("Missing Filter button");
+		return trigger;
+	};
+	const projectSelector = '[role="combobox"][aria-label="Filter by project"]';
+
+	it("selects and switches exact catalog keys, intersects with search and other filters, and clears only project with All", async () => {
+		const request = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Filtering must not send requests"));
+		try {
+			const query = "?search=orchard&label=sample&lane=milestone&view=compact";
+			const otherLabel = createTask({ id: "TASK-308", title: "Orchard with another label", projectKey: "Alpha" });
+			const container = renderPage(`/board${query}`, {
+				config,
+				tasks: [...tasks, otherLabel],
+				statuses,
+				switchLanguage: true,
+			});
+			const titles = () => Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent);
+			const allInOrder = titles();
+			expect(boardTaskIds(container).sort()).toEqual(["ALP-301", "ALP-302", "BET-303", "TASK-305", "TASK-306"]);
+			await click(filterButton(container));
+			const project = select(container, "Filter by project");
+			expect(project.textContent).toBe("ProjectAll");
+			expect(readComboboxChoices(project)).toEqual([
+				{ value: "", label: "All" },
+				{ value: "beta", label: "Sample Beta (BET)" },
+				{ value: "Alpha", label: "Sample Alpha (ALP)" },
+				{ value: "empty", label: "Sample Empty (EMP)" },
+			]);
+
+			await setSelectValue(project, "Alpha");
+			expect(window.location.search).toBe(`${query}&project=Alpha`);
+			expect(filterButton(container).textContent).toBe("Filter2 active");
+			expect(boardTaskIds(container)).toEqual(["ALP-301", "ALP-302"]);
+			expect(container.querySelector("[role='group'][aria-label='Release 2']")).toBeNull();
+
+			await setSelectValue(project, "beta");
+			expect(search().getAll("project")).toEqual(["beta"]);
+			expect(boardTaskIds(container)).toEqual(["BET-303"]);
+			await click(button(container, "Switch to RU"));
+			const localized = select(container, "Фильтр по проекту");
+			expect(localized.textContent).toBe("ПроектSample Beta (BET)");
+			expect(window.location.search).toBe(`${query}&project=beta`);
+			expect(readComboboxChoices(localized)[0]).toEqual({ value: "", label: "Все" });
+			await setSelectValue(localized, "");
+			expect(window.location.search).toBe(query);
+			expect(titles()).toEqual(allInOrder);
+			await setSelectValue(localized, "Alpha");
+			await click(button(container, "Сбросить фильтры"));
+			expect(window.location.search).toBe("?search=orchard&lane=milestone&view=compact");
+			expect(titles()).toContain(otherLabel.title);
+			expect(request).not.toHaveBeenCalled();
+		} finally {
+			request.mockRestore();
+		}
+	});
+
+	it("keeps the existing lane and stage controls and prunes selection when the project narrows the board", async () => {
+		const container = renderPage("/board?lane=milestone", {
+			tasks,
+			statuses,
+			config: {
+				...config,
+				hideEmptyColumns: true,
+				boardStatusGroups: [
+					{
+						title: "Preparation",
+						stages: [
+							{ status: "To Do", title: "Intake" },
+							{ status: "In Progress", title: "Polish" },
+						],
+					},
+				],
+			},
+		});
+		const group = container.querySelector<HTMLElement>(
+			"[role='group'][aria-label='Release 1'] [role='group'][aria-label='Preparation']",
+		);
+		if (!group) throw new Error("Missing Preparation group in Release 1");
+		const groupCount = () => group.querySelector(":scope > header > span")?.textContent;
+		const selection = () => container.querySelector('[role="toolbar"][aria-label="Task selection"]');
+		expect(groupCount()).toBe("3");
+		expect(Array.from(container.querySelectorAll("h3")).some((heading) => heading.textContent === "Review")).toBe(true);
+		for (const id of ["ALP-301", "BET-303"]) {
+			const card = boardCard(container, id);
+			if (!card) throw new Error(`Missing card ${id}`);
+			await click(card, { ctrlKey: true });
+		}
+		expect(selection()?.textContent).toContain("2 selected");
+
+		await click(filterButton(container));
+		const project = select(container, "Filter by project");
+		await setSelectValue(project, "Alpha");
+		expect(Array.from(container.querySelectorAll("h3")).some((heading) => heading.textContent === "Review")).toBe(
+			false,
+		);
+		expect(boardCard(container, "ALP-301")?.getAttribute("aria-selected")).toBe("true");
+		expect(selection()?.textContent).toContain("1 selected");
+		await click(button(group, "Show stages in Preparation"));
+		await click(button(group, "Show only Intake"));
+		expect(boardTaskIds(group)).toEqual(["ALP-301"]);
+		expect(groupCount()).toBe("2");
+
+		await setSelectValue(project, "empty");
+		expect(container.textContent).toContain("No tasks match these filters");
+		expect(boardTaskIds(container)).toEqual([]);
+		expect(groupCount()).toBe("0");
+		const resetStage = button(group, "Clear stage filter in Preparation");
+		expect(resetStage.disabled).toBe(false);
+		expect(resetStage.closest("[hidden]")).toBeNull();
+		await click(button(container, "Clear filters"));
+		expect(window.location.search).toBe("?lane=milestone");
+		expect(boardTaskIds(group)).toEqual(["ALP-301"]);
+		expect(groupCount()).toBe("3");
+		expect(selection()).toBeNull();
+		await click(resetStage);
+		expect(boardTaskIds(group).sort()).toEqual(["ALP-301", "ALP-302", "BET-307"]);
+	});
+
+	it("restores a bookmarked project and shows a clearable empty result even on a board without tasks", async () => {
+		const container = renderPage("/board?project=Alpha", { config, tasks: [] });
+		expect(container.textContent).toContain("No tasks match these filters");
+		await click(filterButton(container));
+		expect(comboboxValue(select(container, "Filter by project"))).toBe("Alpha");
+		await click(button(container, "Clear filters"));
+		expect(window.location.search).toBe("");
+		expect(container.textContent).toContain("No tasks in this project yet");
+		expect(comboboxValue(select(container, "Filter by project"))).toBe("");
+	});
+
+	it.each(["absent", "empty"])(
+		"omits the project control and drops an unsupported key when the catalog is %s",
+		async (catalog) => {
+			const container = renderPage("/board?project=Alpha&priority=high&view=compact", {
+				config: { ...config, boardProjects: catalog === "empty" ? [] : undefined },
+			});
+			await click(filterButton(container));
+			expect(container.querySelector(projectSelector)).toBeNull();
+			expect(window.location.search).toBe("?priority=high&view=compact");
+			expect(boardTaskIds(container)).toEqual(["task-101"]);
+		},
+	);
+
+	it("waits through loading and errors before canonicalizing an unknown key", () => {
+		const query = "?project=alpha&lane=milestone&view=compact";
+		const container = renderPage(`/board${query}`, { isLoading: true, tasks: [] });
+		expect(window.location.search).toBe(query);
+		renderTaskRoutes({ loadError: new Error("Unavailable sample"), tasks: [] });
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Unavailable sample");
+		expect(window.location.search).toBe(query);
+		renderTaskRoutes({ config, tasks, statuses });
+		expect(window.location.search).toBe("?lane=milestone&view=compact");
+		expect(boardTaskIds(container)).toHaveLength(tasks.length);
+	});
+
+	it("does not replace the foreground task's address when its board has an unknown key", async () => {
+		const query = "?project=alpha&lane=milestone&view=compact";
+		const background = `/board${query}`;
+		const address = `/board/TASK-301/orchard-intake${query}`;
+		const container = renderPage(address, { background, isLoading: true, tasks: [] });
+		renderTaskRoutes({ background, config, tasks, statuses });
+		expect(boardTaskIds(container)).toHaveLength(tasks.length);
+		expect(window.location.pathname + window.location.search).toBe(address);
+		// Return to the same background route, as closing the task does.
+		await act(async () => {
+			window.history.replaceState(null, "", background);
+			window.dispatchEvent(new window.PopStateEvent("popstate"));
+		});
+		renderTaskRoutes({ config, tasks, statuses });
+		expect(window.location.search).toBe("?lane=milestone&view=compact");
+		expect(boardTaskIds(container)).toHaveLength(tasks.length);
+	});
+
+	it.each(["list", "workspace", "export"] as const)(
+		"ignores project in %s, including when clearing shared filters",
+		async (scope) => {
+			const query = "?project=Alpha&priority=medium&project=unknown&view=compact";
+			const container = renderPage(`${scope === "list" ? "/tasks" : "/board"}${query}`, {
+				config,
+				scope: scope === "list" ? undefined : scope,
+				tasks: TASKS.map((task) => ({ ...task, projectKey: task.id === "task-101" ? "Alpha" : "beta" })),
+			});
+			expect(scope === "list" ? await listedTaskIds(container) : boardTaskIds(container)).toHaveLength(2);
+			expect(filterButton(container).textContent).toBe("Filter1 active");
+			expect(window.location.search).toBe(query);
+			await click(filterButton(container));
+			expect(container.querySelector(projectSelector)).toBeNull();
+			await click(button(container, "Clear filters"));
+			expect(window.location.search).toBe("?project=Alpha&project=unknown&view=compact");
+			expect(scope === "list" ? await listedTaskIds(container) : boardTaskIds(container)).toHaveLength(4);
+		},
+	);
 });
 
 describe("Tasks page board", () => {

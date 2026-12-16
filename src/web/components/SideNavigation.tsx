@@ -1,4 +1,4 @@
-import { useStandaloneLiveBoard, useWorkspace } from '../contexts/WorkspaceContext';
+import { useHideDraftActions, useStandaloneLiveBoard, useWorkspace } from '../contexts/WorkspaceContext';
 import WorkspaceNavigation from './WorkspaceNavigation';
 import { useState, useEffect, useCallback, memo, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -140,6 +140,7 @@ const SideNavigation = memo(function SideNavigation({
 }: SideNavigationProps) {
 	const workspace = useWorkspace();
 	const standaloneLiveBoard = useStandaloneLiveBoard();
+	const hideDraftActions = useHideDraftActions();
 	const inWorkspace = workspace !== null;
 	const selectedProject = workspace?.projects.find(project => project.id === workspace.selectedId);
 	const { canWrite, sections } = useBrowserAccess();
@@ -202,7 +203,7 @@ const SideNavigation = memo(function SideNavigation({
 		count: inWorkspace ? countBadge(milestoneCount, t('nav.nounMilestone')) : null,
 	};
 	const draftLink = {
-		path: APP_PAGES.drafts.path, label: t(APP_PAGES.drafts.labelKey), Icon: Icons.Draft, visible: canWrite,
+		path: APP_PAGES.drafts.path, label: t(APP_PAGES.drafts.labelKey), Icon: Icons.Draft, visible: canWrite && !hideDraftActions,
 		count: inWorkspace ? countBadge(selectedProject?.draftCount, t('nav.nounDraft')) : null,
 	};
 	const showArchitecture = canWrite;

@@ -98,7 +98,7 @@ function validationErrorsOf(config: BacklogConfig): Record<string, FieldIssue> {
 	return errors;
 }
 
-const Settings = ({ onSaved }: { onSaved?: (config: BacklogConfig) => void } = {}) => {
+const Settings = ({ saveConfig }: { saveConfig?: (payload: BacklogConfig) => Promise<BacklogConfig> }) => {
 	const { apiClient, canWrite } = useBrowserAccess();
 	const { t } = useI18n();
 	const [config, setConfig] = useState<BacklogConfig | null>(null);
@@ -185,10 +185,9 @@ const Settings = ({ onSaved }: { onSaved?: (config: BacklogConfig) => void } = {
 				delete payload.boardProjects;
 			}
 			// The server decides which of these fields a browser may change and returns what it saved.
-			const savedConfig = await apiClient.updateConfig(payload);
+			const savedConfig = await (saveConfig ? saveConfig(payload) : apiClient.updateConfig(payload));
 			setConfig(savedConfig);
 			setOriginalConfig(savedConfig);
-			onSaved?.(savedConfig);
 			setShowSuccess(true);
 			setTimeout(() => setShowSuccess(false), 3000);
 			setSaveError(null);

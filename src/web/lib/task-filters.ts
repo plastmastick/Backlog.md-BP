@@ -9,7 +9,7 @@
  * /board link shows every task.
  */
 
-import type { Milestone, Task, TaskRoles } from "../../types/index.ts";
+import type { BoardProject, Milestone, Task, TaskRoles } from "../../types/index.ts";
 import { createMilestoneFilterValueResolver, NO_MILESTONE_FILTER_VALUE } from "../../utils/milestone-filter.ts";
 import { resolvePriorityValue } from "../../utils/priority-config.ts";
 import { TASK_ROLE_FIELDS } from "../../utils/task-roles.ts";
@@ -39,13 +39,15 @@ export interface TaskPageFilters extends TaskRoleFilterOptions {
 	priority: string;
 	/** A milestone ID, NO_MILESTONE, or "" for every milestone. */
 	milestone: string;
+	/** A case-sensitive project key, "" for All, or undefined outside the standalone live board. */
+	projectKey?: string;
 }
 
 function mapRoleFilters(values: (field: keyof TaskRoles) => string[]): TaskRoleFilterOptions {
 	return Object.fromEntries(TASK_ROLE_FIELDS.map(({ field }) => [field, values(field)])) as TaskRoleFilterOptions;
 }
 
-export const CLEAR_TASK_FILTERS: Omit<TaskPageFilters, "search"> = {
+export const CLEAR_TASK_FILTERS: Omit<TaskPageFilters, "search" | "projectKey"> = {
 	ready: false,
 	needsFeedback: false,
 	statuses: [],
@@ -63,6 +65,8 @@ interface TaskFilterChoices {
 	statuses: readonly string[];
 	types?: readonly string[];
 	priorities?: readonly string[];
+	/** Undefined outside the standalone live board; an empty catalog still owns its project query. */
+	boardProjects?: readonly BoardProject[];
 }
 
 /** The URL key of each filter. A filter with several values repeats its key. */
@@ -81,6 +85,7 @@ const URL_KEYS: Record<keyof TaskPageFilters, string> = {
 	type: "type",
 	priority: "priority",
 	milestone: "milestone",
+	projectKey: "project",
 };
 const FILTER_FIELDS = Object.keys(URL_KEYS) as Array<keyof TaskPageFilters>;
 
@@ -125,9 +130,10 @@ function canonicalStatuses(values: string[], statuses: readonly string[]): strin
 
 /**
  * Reads the filters of a Tasks page URL. Statuses take their configured spelling and role names are normalized
- * for case-insensitive matching. Type and priority values that are not configured are dropped.
+ * for case-insensitive matching. Type, priority and project values that are not configured are dropped.
  */
 export function readTaskFilters(params: URLSearchParams, choices: TaskFilterChoices): TaskPageFilters {
+	const projectKey = choices.boardProjects ? params.get(URL_KEYS.projectKey) : null;
 	return {
 		search: params.get(URL_KEYS.search) ?? "",
 		ready: params.get(URL_KEYS.ready) === "true",
@@ -142,6 +148,9 @@ export function readTaskFilters(params: URLSearchParams, choices: TaskFilterChoi
 		type: resolveTaskTypeValue(params.get(URL_KEYS.type), choices.types) ?? "",
 		priority: resolvePriorityValue(params.get(URL_KEYS.priority), choices.priorities) ?? "",
 		milestone: params.get(URL_KEYS.milestone)?.trim() ?? "",
+		projectKey: choices.boardProjects
+			? (choices.boardProjects.find(({ key }) => key === projectKey)?.key ?? "")
+			: undefined,
 	};
 }
 
@@ -149,9 +158,9 @@ export function readTaskFilters(params: URLSearchParams, choices: TaskFilterChoi
  * Returns a copy of `params` with the filters named in `changes` set to their new values. Every other parameter
  * stays as it was: the filters left out and parameters that are not filters, such as the board's `lane`. So an edit
  * made before the configuration has loaded cannot drop a value that is not resolved yet. Pass CLEAR_TASK_FILTERS to
- * clear every filter without dropping the search, or the filters readTaskFilters returned to write their canonical form. A written filter keeps
- * the place it had in the query and a new one goes at the end, so a URL that is already canonical comes back
- * unchanged.
+ * clear the shared filters without dropping the search, or the filters readTaskFilters returned to write their
+ * canonical form. A written filter keeps the place it had in the query and a new one goes at the end, so a URL
+ * that is already canonical comes back unchanged.
  */
 export function writeTaskFilters(params: URLSearchParams, changes: Partial<TaskPageFilters>): URLSearchParams {
 	const valuesByKey = new Map<string, string[]>();
@@ -203,6 +212,7 @@ export function toTaskFilterOptions(filters: TaskPageFilters, milestones: Milest
 		labels: filters.labels,
 		type: filters.type,
 		priority: filters.priority,
+		projectKey: filters.projectKey,
 		milestone: filters.milestone === NO_MILESTONE ? NO_MILESTONE_FILTER_VALUE : filters.milestone,
 		resolveMilestoneLabel: createMilestoneFilterValueResolver(milestones),
 	};

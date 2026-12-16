@@ -3,7 +3,7 @@ import { JSDOM } from "jsdom";
 import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { DuplicateRepairPlan } from "../core/duplicate-task-repair.ts";
-import type { BoardProject, SearchResult, Task } from "../types/index.ts";
+import type { BoardProject, Document, SearchResult, Task } from "../types/index.ts";
 import { buildDependencyGraph } from "../utils/dependency-graph.ts";
 import { isValidTaskId, resolveTaskById } from "../utils/task-id.ts";
 import App from "../web/App.tsx";
@@ -84,7 +84,9 @@ let activeRoot: Root | null = null;
 let activeDom: JSDOM | null = null;
 let participantDirectory: string[] | null = [];
 let boardProjects: BoardProject[] | undefined;
+let linkedDoc: Document | undefined;
 let taskTypeColors: Record<string, string> | undefined;
+let webHideDraftActions: boolean | undefined;
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -93,6 +95,8 @@ const originalCustomEvent = globalThis.CustomEvent;
 const originalElement = globalThis.Element;
 const originalHTMLElement = globalThis.HTMLElement;
 const originalNode = globalThis.Node;
+const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
 
 const emptyDuplicatePlan = (): DuplicateRepairPlan => ({
 	groups: [],
@@ -388,15 +392,15 @@ const resolveMockResponse = async (url: URL): Promise<Response> => {
 			return json(["To Do", "In Progress", "Done"]);
 		}
 		if (url.pathname === "/api/config") {
-			return json({ ...defaultConfig, boardProjects, taskTypeColors });
+			return json({ ...defaultConfig, boardProjects, taskTypeColors, webHideDraftActions });
 		}
 		if (url.pathname === "/api/search") {
-			return json(
-				url.searchParams.has("query")
-					? searchResults.map((result) => ({ ...result, score: 0.1 }))
-					: searchResults,
-			);
+			const results: SearchResult[] = linkedDoc
+				? [...searchResults, { type: "document", document: linkedDoc, score: 1 }]
+				: searchResults;
+			return json(url.searchParams.has("query") ? results.map((result) => ({ ...result, score: 0.1 })) : results);
 		}
+		if (linkedDoc && url.pathname === `/api/docs/${linkedDoc.id}`) return json(linkedDoc);
 		if (url.pathname === "/api/milestones" || url.pathname === "/api/milestones/archived") {
 			return json([]);
 		}
@@ -413,7 +417,9 @@ const resolveMockResponse = async (url: URL): Promise<Response> => {
 			}
 			const resolution = resolveTaskById(tasks, routeId);
 			if (resolution.status === "found") {
-				return json(resolution.task);
+				return json(
+					linkedDoc ? { ...resolution.task, description: `See ${linkedDoc.id} for details.` } : resolution.task,
+				);
 			}
 			if (resolution.status === "invalid") {
 				return json({ error: `Invalid task ID: ${routeId}` }, 400);
@@ -437,7 +443,7 @@ const installFetchMock = () => {
 	}) as typeof fetch;
 };
 
-const setupDom = (path: string) => {
+const setupDom = (path: string, narrow = false) => {
 	activeDom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
 		url: `http://localhost${path}`,
 		pretendToBeVisual: true,
@@ -453,12 +459,14 @@ const setupDom = (path: string) => {
 	globalThis.Element = activeDom.window.Element;
 	globalThis.HTMLElement = activeDom.window.HTMLElement;
 	globalThis.Node = activeDom.window.Node;
+	globalThis.requestAnimationFrame = activeDom.window.requestAnimationFrame.bind(activeDom.window);
+	globalThis.cancelAnimationFrame = activeDom.window.cancelAnimationFrame.bind(activeDom.window);
 	(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-	window.matchMedia = () =>
+	window.matchMedia = (media) =>
 		({
-			matches: false,
-			media: "",
+			matches: narrow && media === "(width < 64rem)",
+			media,
 			onchange: null,
 			addListener: () => {},
 			removeListener: () => {},
@@ -468,6 +476,14 @@ const setupDom = (path: string) => {
 		}) as MediaQueryList;
 	window.scrollTo = () => {};
 	window.confirm = () => true;
+	if (narrow) {
+		activeDom.window.HTMLDialogElement.prototype.showModal ??= function () {
+			this.open = true;
+		};
+		activeDom.window.HTMLDialogElement.prototype.close ??= function () {
+			this.open = false;
+		};
+	}
 
 	const elementPrototype = window.HTMLElement.prototype as unknown as {
 		attachEvent?: () => void;
@@ -483,16 +499,18 @@ const renderApp = async (
 	options: {
 		afterInitialStatus?: (container: HTMLElement) => void | Promise<void>;
 		beforeInitialStatus?: (container: HTMLElement) => void | Promise<void>;
+		manualConfig?: boolean;
 		manualDuplicatePlan?: boolean;
+		narrow?: boolean;
 		operationRef?: { current?: FetchOperation };
 		workspace?: boolean;
 	} = {},
 ): Promise<HTMLElement> => {
-	setupDom(path);
+	setupDom(path, options.narrow);
 	const requestedUrl = new URL(path, window.location.origin);
 	const pathname = requestedUrl.pathname;
 	const base = pathname.startsWith("/projects/sample/") ? "/projects/sample" : "";
-	const routeMatch = pathname.match(/^\/(?:tasks|board)\/([^/]+)(?:\/[^/]+)?$/);
+	const routeMatch = pathname.slice(base.length).match(/^\/(?:tasks|board)\/([^/]+)(?:\/[^/]+)?$/);
 	const routeId = routeMatch?.[1]
 		? decodeURIComponent(routeMatch[1])
 		: requestedUrl.searchParams.get("task") || requestedUrl.searchParams.get("highlight")?.trim() || null;
@@ -500,12 +518,13 @@ const renderApp = async (
 	const operation = new FetchOperation(`render ${path}`, [
 		expectFetch("initial status", `${base}/api/status`),
 		expectFetch("initial search", `${base}/api/search`),
+		...(options.manualConfig ? [expectFetch("initial config", `${base}/api/config`, { manual: true, settleOn: "response" })] : []),
 		...(path === "/users" && !options.workspace ? [expectFetch("participant roles", "/api/participant-roles")] : []),
 		...(options.manualDuplicatePlan
 			? [expectFetch("initial duplicate plan", "/api/tasks/duplicates", { manual: true })]
 			: []),
 		...(routeId && isValidTaskId(routeId)
-			? [expectFetch("routed task", `/api/task/${encodeURIComponent(routeId)}`)]
+			? [expectFetch("routed task", `${base}/api/task/${encodeURIComponent(routeId)}`)]
 			: []),
 	]);
 	if (options.operationRef) options.operationRef.current = operation;
@@ -515,7 +534,11 @@ const renderApp = async (
 	await act(async () => {
 		activeRoot?.render(
 			<StrictMode>
-				{options.workspace ? <WorkspaceProvider projects={[]} selectedId={base ? "sample" : undefined}><App /></WorkspaceProvider> : <App />}
+				{options.workspace ? (
+					<WorkspaceProvider projects={base ? [{ id: "sample", name: "Sample project", path: "/tmp/sample" }] : []} selectedId={base ? "sample" : undefined}>
+						<App />
+					</WorkspaceProvider>
+				) : <App />}
 			</StrictMode>,
 		);
 		await Promise.resolve();
@@ -653,6 +676,13 @@ const travel = async (direction: "back" | "forward", expectations: FetchExpectat
 // The same task detail article is presented in the panel and on its dedicated page.
 const taskPageOf = (container: HTMLElement) => container.querySelector<HTMLElement>("article");
 
+const taskMenuItems = async (container: HTMLElement) => {
+	const menu = container.querySelector('button[aria-label="More actions"]');
+	if (!menu) throw new Error("Missing task menu");
+	if (menu.getAttribute("aria-expanded") !== "true") await click(menu);
+	return [...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim());
+};
+
 const roleChipInput = (container: HTMLElement, field: string) => {
 	const input = taskPageOf(container)?.querySelector<HTMLInputElement>(`#chip-input-${field}`);
 	if (!input) throw new Error(`Missing role chip input: ${field}`);
@@ -724,7 +754,9 @@ const waitForIndicatorExit = () =>
 afterEach(async () => {
 	participantDirectory = [];
 	boardProjects = undefined;
+	linkedDoc = undefined;
 	taskTypeColors = undefined;
+	webHideDraftActions = undefined;
 	const fetchErrors: Error[] = [];
 	controlledTimerCleanup?.();
 	for (const cleanup of historyWaitCleanups) cleanup();
@@ -755,11 +787,152 @@ afterEach(async () => {
 	globalThis.Element = originalElement;
 	globalThis.HTMLElement = originalHTMLElement;
 	globalThis.Node = originalNode;
+	globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+	globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
 	FakeWebSocket.instances = [];
 	if (fetchErrors.length > 0) throw new AggregateError(fetchErrors, "Fetch mock lifecycle verification failed");
 });
 
 describe("task detail routes", () => {
+	it.each(["true", "false", "absent", "error"] as const)(
+		"waits for the initial config before offering draft controls on a task deep-link (%s)",
+		async (result) => {
+			const request: { current?: FetchOperation } = {};
+			const container = await renderApp("/tasks/BACK-101", { manualConfig: true, operationRef: request });
+			const operation = request.current!;
+			const configCall = operation.calls.find(({ label }) => label === "initial config");
+			const config = result === "true" || result === "false"
+				? { ...defaultConfig, webHideDraftActions: result === "true" }
+				: defaultConfig;
+			const assertControls = async (visible: boolean) => {
+				expect(container.querySelector('nav a[href="/"]')).not.toBeNull();
+				expect(container.querySelector('nav a[href="/statistics"]')).not.toBeNull();
+				expect(container.querySelector('nav a[href="/tasks"]')?.textContent).toContain("Tasks");
+				expect(taskPageOf(container)?.textContent).toContain(tasks[0]!.title);
+				const actions = await taskMenuItems(container);
+				expect(actions).toContain("Task history");
+				expect(actions).toContain("Archive");
+				expect(actions.includes("Demote to draft")).toBe(visible);
+				expect(Boolean(container.querySelector('nav a[href="/drafts"]'))).toBe(visible);
+			};
+
+			try {
+				expect(configCall?.settled).toBe(false);
+				await assertControls(false);
+			} finally {
+				await act(async () => {
+					operation.respond("initial config", result === "error" ? json({ error: "Unavailable" }, 503) : json(config));
+					await operation.settle("initial config");
+				});
+			}
+			if (result === "error") expect(container.textContent).toContain("Failed to load tasks");
+			else expect(document.title).toContain(defaultConfig.projectName);
+			await assertControls(result === "false" || result === "absent");
+		},
+	);
+
+	it.each([false, true])("keeps known draft visibility %s while a config refresh is pending or fails", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/tasks/BACK-101");
+		const socket = getAppDataWebSocket();
+		const assertVisibility = async () => {
+			expect(Boolean(container.querySelector('nav a[href="/drafts"]'))).toBe(!hidden);
+			expect((await taskMenuItems(container)).includes("Demote to draft")).toBe(!hidden);
+		};
+		await assertVisibility();
+
+		const refresh = new FetchOperation("delayed config refresh", [
+			expectFetch("refresh config", "/api/config", { manual: true, settleOn: "response" }),
+			expectFetch("refresh search", "/api/search"),
+		]);
+		await act(async () => socket.deliver("config-updated"));
+		try {
+			expect(refresh.calls.find(({ label }) => label === "refresh config")?.settled).toBe(false);
+			await assertVisibility();
+		} finally {
+			await act(async () => {
+				refresh.respond("refresh config", json({ error: "Unavailable" }, 503));
+				await refresh.settle("refresh config", "refresh search");
+			});
+			refresh.finish();
+		}
+		expect(container.textContent).toContain("Failed to load tasks");
+		await assertVisibility();
+	});
+
+	it.each([undefined, false, true])("applies draft visibility %s to the board panel and expanded sidebar", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/board");
+		const card = [...container.querySelectorAll("h4")]
+			.find((heading) => heading.textContent === tasks[0]?.title)?.closest('[draggable="true"]');
+		if (!card) throw new Error("Missing board card");
+		await click(card, [expectFetch("opened task", "/api/task/BACK-101")]);
+		expect(expandTaskButton(container)).toBeTruthy();
+		expect(Boolean(container.querySelector('nav a[href="/drafts"]'))).toBe(hidden !== true);
+		const actions = await taskMenuItems(container);
+		expect(actions).toContain("Task history");
+		expect(actions).toContain("Archive");
+		expect(actions.includes("Demote to draft")).toBe(hidden !== true);
+	});
+
+	it.each([false, true])("applies draft visibility %s to the full task page and collapsed sidebar", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/tasks/BACK-101");
+		expect(taskPageOf(container)).not.toBeNull();
+		expect(expandTaskButton(container)).toBeUndefined();
+		const collapse = container.querySelector('button[aria-label="Collapse sidebar"]');
+		if (!collapse) throw new Error("Missing collapse button");
+		await click(collapse);
+		expect(container.querySelector('button[aria-label="Expand sidebar"]')).not.toBeNull();
+		expect(Boolean(container.querySelector('nav a[href="/drafts"][aria-label="Drafts"]'))).toBe(!hidden);
+		expect(container.querySelector('nav a[href="/"]')).not.toBeNull();
+		expect(container.querySelector('nav a[href="/statistics"]')).not.toBeNull();
+		const actions = await taskMenuItems(container);
+		expect(actions).toContain("Task history");
+		expect(actions).toContain("Archive");
+		expect(actions.includes("Demote to draft")).toBe(!hidden);
+	});
+
+	it.each([false, true])("applies draft visibility %s in the narrow navigation drawer", async (hidden) => {
+		webHideDraftActions = hidden;
+		const container = await renderApp("/board", { narrow: true });
+		const drawer = container.querySelector<HTMLDialogElement>("dialog#backlog-navigation");
+		const opener = container.querySelector('button[aria-controls="backlog-navigation"]');
+		if (!drawer || !opener) throw new Error("Missing navigation drawer");
+		await click(opener);
+		expect(drawer.open).toBe(true);
+		expect(drawer.querySelector('nav a[href="/statistics"]')).not.toBeNull();
+		expect(Boolean(drawer.querySelector('nav a[href="/drafts"]'))).toBe(!hidden);
+	});
+
+	it.each(["/tasks/BACK-101", "/projects/sample/tasks/BACK-101"])("keeps existing draft controls in workspace at %s", async (path) => {
+		webHideDraftActions = true;
+		const container = await renderApp(path, { workspace: true });
+		expect(container.querySelector('nav[aria-label="Workspace"] a[href="/statistics"]')).not.toBeNull();
+		const selected = path.startsWith("/projects/");
+		expect(Boolean(container.querySelector('nav a[href$="/drafts"]'))).toBe(selected);
+		expect(await taskMenuItems(container)).toContain("Demote to draft");
+	});
+
+	it("keeps Drafts hidden while an archived read-only card retains its existing actions", async () => {
+		webHideDraftActions = true;
+		const archived: Task = { ...tasks[0]!, id: "BACK-304", source: "archived" };
+		tasks.push(archived);
+		try {
+			const container = await renderApp(`/tasks/${archived.id}`);
+			const card = taskPageOf(container);
+			if (!card) throw new Error("Missing archived card");
+			expect(container.querySelector('nav a[href="/drafts"]')).toBeNull();
+			const actions = [...card.querySelectorAll("button")].map((button) => button.textContent?.trim());
+			expect(actions).toContain("Restore");
+			expect(actions).toContain("Delete");
+			expect(actions).not.toContain("Edit");
+			expect(card.querySelector('button[aria-label="More actions"]')).toBeNull();
+		} finally {
+			tasks.pop();
+		}
+	});
+
 	it("opens the Users page and shows its navigation link on a standalone live board", async () => {
 		const container = await renderApp("/users");
 		expect(container.querySelector("h1")?.textContent).toBe("Users");
@@ -1849,6 +2022,303 @@ describe("task detail routes", () => {
 			"direct filtered board close",
 		);
 		expect(window.location.search).toBe("?type=Bug&lane=none");
+	});
+
+	it.each(["added", "unknown", "failed"] as const)(
+		"defers board project cleanup during a config refresh (%s)",
+		async (outcome) => {
+			boardProjects = [{ key: "alpha", name: "Sample Alpha", code: "ALP" }];
+			const query = "?project=beta&lane=milestone";
+			const container = await renderApp(`/tasks${query}`);
+			const boardLink = container.querySelector("nav[aria-label='Layout'] a[href^='/board']");
+			if (!boardLink) throw new Error("Missing Board layout link");
+			const betaTask: Task = {
+				id: "BACK-202",
+				title: "Sample Beta card",
+				status: "In Progress",
+				assignee: [],
+				labels: [],
+				dependencies: [],
+				createdDate: "2026-07-10",
+				projectKey: "beta",
+			};
+			const socket = getAppDataWebSocket();
+			const staleRefresh =
+				outcome === "added"
+					? new FetchOperation("superseded board catalog", [expectFetch("config", "/api/config", { manual: true })])
+					: null;
+			if (staleRefresh) {
+				await act(async () => socket.deliver("config-updated"));
+				staleRefresh.finish();
+			}
+			const refresh = new FetchOperation("delayed board catalog", [
+				expectFetch("config", "/api/config", { manual: true, settleOn: outcome === "failed" ? "response" : "body" }),
+				expectFetch("tasks", "/api/search", { manual: true }),
+			]);
+			await act(async () => socket.deliver("config-updated"));
+			await act(async () => {
+				refresh.respond("tasks", json([...searchResults, { type: "task", task: betaTask, score: 1 }]));
+				await refresh.settle("tasks");
+			});
+			await click(boardLink);
+			const pendingAddress = window.location.pathname + window.location.search;
+			let queryAfterStaleResponse: string | undefined;
+			if (staleRefresh) {
+				await act(async () => {
+					staleRefresh.respond("config", json({ ...defaultConfig, boardProjects }));
+					await staleRefresh.settle("config");
+				});
+				queryAfterStaleResponse = window.location.search;
+			}
+			await act(async () => {
+				refresh.respond(
+					"config",
+					outcome === "failed"
+						? json({ error: "Sample catalog unavailable" }, 400)
+						: json({
+								...defaultConfig,
+								boardProjects:
+									outcome === "added"
+										? [...(boardProjects ?? []), { key: "beta", name: "Sample Beta", code: "BET" }]
+										: boardProjects,
+							}),
+				);
+				await refresh.settle("config");
+			});
+			refresh.finish();
+			expect(pendingAddress).toBe(`/board${query}`);
+			if (staleRefresh) expect(queryAfterStaleResponse).toBe(query);
+			expect(window.location.search).toBe(outcome === "unknown" ? "?lane=milestone" : query);
+			if (outcome === "failed") {
+				expect(container.textContent).toContain("Failed to load tasks");
+			} else {
+				const titles = Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent);
+				expect(titles).toContain(betaTask.title);
+				if (outcome === "added") expect(titles).toEqual([betaTask.title]);
+				else expect(titles).toHaveLength(tasks.length + 1);
+			}
+		},
+	);
+
+	it("keeps the newer board project when an earlier Settings save responds after leaving Settings", async () => {
+		const alpha = { key: "alpha", name: "Sample Alpha", code: "ALP" };
+		const beta = { key: "beta", name: "Sample Beta", code: "BET" };
+		boardProjects = [alpha];
+		const query = "?project=beta&lane=milestone";
+		const container = await renderApp(`/tasks${query}`);
+		const settingsLink = container.querySelector("a[href='/settings']");
+		if (!settingsLink) throw new Error("Missing Settings link");
+		await click(settingsLink, [expectFetch("Settings config", "/api/config")]);
+		const port = container.querySelector<HTMLInputElement>("#defaultPort");
+		if (!port) throw new Error("Missing Settings port input");
+		await setInputValue(port, "7342");
+		const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save");
+		if (!save) throw new Error("Missing Save button");
+		const put = new FetchOperation("delayed Settings save", [
+			{
+				label: "PUT config",
+				match: (url, init) => url.pathname === "/api/config" && init?.method === "PUT",
+				manual: true,
+			},
+		]);
+		await click(save);
+		put.finish();
+		const payload = JSON.parse(String(put.calls[0]?.init?.body));
+		expect(payload.defaultPort).toBe(7342);
+		expect(payload).not.toHaveProperty("boardProjects");
+
+		const returned = nextHistoryChange("/tasks");
+		await act(async () => {
+			window.history.back();
+			await returned;
+		});
+		expect(window.location.search).toBe(query);
+		const sampleCard = tasks[0];
+		if (!sampleCard) throw new Error("Missing sample task");
+		const betaCard = { ...sampleCard, id: "BACK-202", title: "Sample Beta card", projectKey: beta.key };
+		const latest = new FetchOperation("newer config broadcast", [
+			expectFetch("GET config", "/api/config", { manual: true }),
+			expectFetch("search", "/api/search", { manual: true }),
+		]);
+		await act(async () => getAppDataWebSocket().deliver("config-updated"));
+		await act(async () => {
+			latest.respond("GET config", json({ ...defaultConfig, defaultPort: 7342, boardProjects: [alpha, beta] }));
+			latest.respond("search", json([...searchResults, { type: "task", task: betaCard, score: 1 }]));
+			await latest.settle("GET config", "search");
+		});
+		latest.finish();
+		const boardLink = container.querySelector("nav[aria-label='Layout'] a[href^='/board']");
+		if (!boardLink) throw new Error("Missing Board layout link");
+		await click(boardLink);
+		const board = () => ({
+			address: window.location.pathname + window.location.search,
+			cards: Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent),
+		});
+		const expected = { address: `/board${query}`, cards: [betaCard.title] };
+		expect(board()).toEqual(expected);
+
+		const reconcile = new FetchOperation("read after the delayed Settings response", [
+			expectFetch("GET config", "/api/config", { manual: true }),
+			expectFetch("search", "/api/search", { manual: true }),
+		]);
+		await act(async () => {
+			put.respond("PUT config", json({ ...defaultConfig, defaultPort: 7342, boardProjects: [alpha] }));
+			await put.settle("PUT config");
+		});
+		expect(board()).toEqual(expected);
+		await act(async () => {
+			reconcile.respond("GET config", json({ ...defaultConfig, defaultPort: 7342, boardProjects: [alpha, beta] }));
+			reconcile.respond("search", json([...searchResults, { type: "task", task: betaCard, score: 1 }]));
+			await reconcile.settle("GET config", "search");
+		});
+		reconcile.finish();
+		expect(board()).toEqual(expected);
+	});
+
+	it.each(["success", "error"] as const)(
+		"keeps the board project when a later GET completed before Settings saved it (%s)",
+		async (outcome) => {
+			const alpha = { key: "alpha", name: "Sample Alpha", code: "ALP" };
+			const beta = { key: "beta", name: "Sample Beta", code: "BET" };
+			boardProjects = [alpha];
+			const query = "?project=beta&lane=milestone";
+			const container = await renderApp(`/tasks${query}`);
+			const settingsLink = container.querySelector("a[href='/settings']");
+			if (!settingsLink) throw new Error("Missing Settings link");
+			await click(settingsLink, [expectFetch("Settings config", "/api/config")]);
+			const add = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Add project");
+			if (!add) throw new Error("Missing Add project button");
+			await click(add);
+			for (const [field, value] of Object.entries(beta)) {
+				const input = container.querySelector<HTMLInputElement>(`#board-project-1-${field}`);
+				if (!input) throw new Error(`Missing new project field: ${field}`);
+				await setInputValue(input, value);
+			}
+			const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save");
+			if (!save) throw new Error("Missing Save button");
+			const put = new FetchOperation("delayed project creation", [
+				{
+					label: "PUT config",
+					match: (url, init) => url.pathname === "/api/config" && init?.method === "PUT",
+					manual: true,
+				},
+			]);
+			await click(save);
+			put.finish();
+			expect(JSON.parse(String(put.calls[0]?.init?.body)).boardProjects).toEqual([alpha, beta]);
+			await travel("back");
+			const socket = getAppDataWebSocket();
+			await runOperation("read before project creation", [expectFetch("GET config", "/api/config")], () =>
+				socket.deliver("config-updated"),
+			);
+			const savedConfig = { ...defaultConfig, boardProjects: [alpha, beta] };
+			const reconcile = new FetchOperation("post-save read without a broadcast", [
+				expectFetch("GET config", "/api/config", { manual: true, settleOn: outcome === "error" ? "response" : "body" }),
+				expectFetch("search", "/api/search", { manual: true }),
+			]);
+			await act(async () => {
+				put.respond("PUT config", json(savedConfig));
+				await put.settle("PUT config");
+			});
+			reconcile.finish();
+			const boardLink = container.querySelector("nav[aria-label='Layout'] a[href^='/board']");
+			if (!boardLink) throw new Error("Missing Board layout link");
+			await click(boardLink);
+			expect(window.location.pathname + window.location.search).toBe(`/board${query}`);
+			expect(reconcile.calls.filter((call) => call.url === "/api/config")).toHaveLength(1);
+
+			const sampleCard = tasks[0];
+			if (!sampleCard) throw new Error("Missing sample task");
+			const betaCard = { ...sampleCard, id: "BACK-202", title: "Sample Beta card", projectKey: beta.key };
+			await act(async () => {
+				reconcile.respond("search", json([...searchResults, { type: "task", task: betaCard, score: 1 }]));
+				reconcile.respond(
+					"GET config",
+					outcome === "success" ? json(savedConfig) : json({ error: "Unavailable" }, 400),
+				);
+				await reconcile.settle("GET config", "search");
+			});
+			expect(window.location.search).toBe(query);
+			if (outcome === "success") {
+				const titles = Array.from(container.querySelectorAll("[role='group'] h4 a"), (link) => link.textContent);
+				expect(titles).toEqual([betaCard.title]);
+			} else {
+				expect(container.textContent).toContain("Failed to load tasks");
+			}
+		},
+	);
+
+	it("applies a successful Settings save without waiting for a broadcast or accepting an older GET", async () => {
+		const container = await renderApp("/settings");
+		const name = container.querySelector<HTMLInputElement>("#projectName");
+		const save = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save");
+		if (!name || !save) throw new Error("Missing Settings name or Save button");
+		const earlierLoad = new FetchOperation("older config refresh", [
+			expectFetch("GET config", "/api/config", { manual: true }),
+		]);
+		await act(async () => getAppDataWebSocket().deliver("config-updated"));
+		earlierLoad.finish();
+
+		const projectName = "Renamed sample board";
+		await setInputValue(name, projectName);
+		const put = new FetchOperation("Settings save", [
+			{
+				label: "PUT config",
+				match: (url, init) => url.pathname === "/api/config" && init?.method === "PUT",
+				manual: true,
+			},
+		]);
+		await click(save);
+		await act(async () => {
+			put.respond("PUT config", json({ ...defaultConfig, projectName }));
+			await put.settle("PUT config");
+		});
+		put.finish();
+		expect(container.textContent).toContain("Settings saved successfully!");
+		expect(save.disabled).toBe(true);
+		expect(document.title).toBe(`${projectName} - Task Management`);
+		expect(put.calls.filter((call) => call.url === "/api/config").map((call) => call.init?.method)).toEqual(["PUT"]);
+
+		await act(async () => {
+			earlierLoad.respond("GET config", json(defaultConfig));
+			await earlierLoad.settle("GET config");
+		});
+		expect(document.title).toBe(`${projectName} - Task Management`);
+	});
+
+	it("keeps the record Back stack and defers project cleanup until all panels close", async () => {
+		linkedDoc = {
+			id: "doc-1",
+			title: "Sample guide",
+			path: "doc-1 - Sample-guide.md",
+			createdDate: "2026-07-10",
+			rawContent: "Use the sample guide.",
+		};
+		const query = "?project=unknown&lane=milestone";
+		const container = await renderApp(`/board${query}&task=BACK-101`);
+		const taskPanel = taskPageOf(container);
+		expect(window.location.search).toBe(`${query}&task=BACK-101`);
+		const docLink = Array.from(taskPanel?.querySelectorAll("a") ?? []).find((link) => link.textContent === "doc-1");
+		if (!docLink) throw new Error("Missing linked document in task panel");
+		await click(docLink, [expectFetch("document", "/api/docs/doc-1")]);
+		const panel = container.querySelector("article[aria-label='doc-1']");
+		expect(panel?.textContent).toContain("Sample guide");
+		const back = Array.from(panel?.querySelectorAll("button") ?? []).find((button) =>
+			button.textContent?.includes("Back to BACK-101"),
+		);
+		expect({ query: window.location.search, hasBack: Boolean(back) }).toEqual({
+			query: `${query}&doc=doc-1`,
+			hasBack: true,
+		});
+		if (!back) throw new Error("Missing Back to task action");
+		await click(back, [expectFetch("returned task", "/api/task/BACK-101")]);
+		expect(window.location.search).toBe(`${query}&task=BACK-101`);
+		expect(container.querySelector("article[aria-label='doc-1']")).toBeNull();
+		const close = taskPageOf(container)?.querySelector("button[aria-label='Close task']");
+		if (!close) throw new Error("Missing Close task action");
+		await click(close);
+		expect(window.location.pathname + window.location.search).toBe("/board?lane=milestone");
+		expect(taskPageOf(container)).toBeNull();
 	});
 
 	it("keeps the latest config and tasks when overlapping refreshes resolve out of order", async () => {

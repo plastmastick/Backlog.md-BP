@@ -2,15 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { BoardStatusGroup, Milestone, Task } from "../../types";
 import { collectAvailableLabels } from "../../utils/label-filter.ts";
+import { needsFeedback } from "../../utils/task-questions.ts";
 import { applyTaskFilters, createTaskSearchIndex } from "../../utils/task-search.ts";
 import { createTaskHierarchy } from "../../utils/task-subtasks.ts";
-import { needsFeedback } from "../../utils/task-questions.ts";
 import { isTerminalStatus } from "../../utils/terminal-status.ts";
 import { useAddressBarLocation } from "../contexts/AddressBarLocationContext.tsx";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useI18n } from "../contexts/I18nContext";
+import { useBoardProjects } from "../contexts/ProjectContext";
+import { useStandaloneLiveBoard } from "../contexts/WorkspaceContext";
 import { APP_PAGES } from "../lib/app-pages.ts";
 import { createLaneMilestoneResolver, type LaneMode } from "../lib/lanes.ts";
+import { readActivePanelRecord } from "../lib/record-panel.ts";
 import {
 	CLEAR_TASK_FILTERS,
 	countActiveFilters,
@@ -34,8 +37,8 @@ import { SuccessToast } from "./SuccessToast";
 import TaskFilterPanel from "./TaskFilterPanel";
 import TaskList from "./TaskList";
 import TaskToolbar from "./TaskToolbar";
-import { Button, SelectPopover } from "./ui";
 import UuidTaskControls from "./UuidTaskControls";
+import { Button, SelectPopover } from "./ui";
 
 interface TasksPageProps {
 	/** Which layout this route shows: /tasks is the list, /board the board. */
@@ -53,6 +56,7 @@ interface TasksPageProps {
 	availableTypes: string[];
 	isLoading: boolean;
 	loadError?: Error | null;
+	projectCatalogCurrent: boolean;
 	hideEmptyColumns: boolean;
 	dateFormat?: string;
 	onOpenTask: (task: Task) => void;
@@ -97,6 +101,7 @@ export default function TasksPage({
 	availableTypes,
 	isLoading,
 	loadError,
+	projectCatalogCurrent,
 	hideEmptyColumns,
 	dateFormat,
 	onOpenTask,
@@ -106,6 +111,9 @@ export default function TasksPage({
 	onTasksUpdated,
 }: TasksPageProps) {
 	const { apiClient, canWrite } = useBrowserAccess();
+	const standaloneLiveBoard = useStandaloneLiveBoard();
+	const catalog = useBoardProjects();
+	const boardProjects = layout === "board" && standaloneLiveBoard ? catalog : undefined;
 	const { t } = useI18n();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const rawState = layout === "list" && canWrite ? searchParams.get("state") : null;
@@ -169,13 +177,13 @@ export default function TasksPage({
 	const sourceTasks = recordState === "active" ? tasks : offBoardTasks;
 	const effectiveLoading = recordState === "active" ? isLoading : offBoardLoading;
 	const effectiveError = recordState === "active" ? loadError : offBoardError;
-	// While a task is open over this page, the address bar belongs to the task: setSearchParams here acts on this page's
-	// own location, so a write would replace the task's address and close it. The page tidies its query once it is the
-	// page again.
-	const isBeneathTask = taskRouteOf(useAddressBarLocation()) !== null;
+	// An open record owns the address bar. Replacing the query here could close a task or discard the panel's Back stack.
+	const addressBarLocation = useAddressBarLocation();
+	const isBeneathRecord =
+		taskRouteOf(addressBarLocation) !== null || Boolean(readActivePanelRecord(addressBarLocation)?.overlay);
 	const choices = useMemo(
-		() => ({ statuses, types: availableTypes, priorities: availablePriorities }),
-		[statuses, availableTypes, availablePriorities],
+		() => ({ statuses, types: availableTypes, priorities: availablePriorities, boardProjects }),
+		[statuses, availableTypes, availablePriorities, boardProjects],
 	);
 	const filters = useMemo(() => readTaskFilters(searchParams, choices), [searchParams, choices]);
 	const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
@@ -190,14 +198,25 @@ export default function TasksPage({
 		[setSearchParams],
 	);
 
-	// A link written by hand or by an older version gets the configured spelling of its statuses, types, projects and
-	// priorities, and type, project and priority values that are not configured leave the URL. This waits for a
+	// A link written by hand or by an older version gets the configured spelling of its statuses, types and
+	// priorities. Unknown type, priority and (on a standalone live board) project values leave the URL. This waits for a
 	// successful load, or every custom value would look unsupported.
 	useEffect(() => {
-		if (effectiveLoading || effectiveError || isBeneathTask) return;
-		const canonical = writeTaskFilters(searchParams, filters);
+		if (effectiveLoading || effectiveError || isBeneathRecord) return;
+		const canonical = writeTaskFilters(searchParams, {
+			...filters,
+			projectKey: projectCatalogCurrent ? filters.projectKey : undefined,
+		});
 		if (canonical.toString() !== searchParams.toString()) setSearchParams(canonical, { replace: true });
-	}, [effectiveLoading, effectiveError, isBeneathTask, searchParams, filters, setSearchParams]);
+	}, [
+		effectiveLoading,
+		effectiveError,
+		isBeneathRecord,
+		projectCatalogCurrent,
+		searchParams,
+		filters,
+		setSearchParams,
+	]);
 
 	useEffect(() => {
 		rememberTaskLayout(layout);
@@ -314,7 +333,9 @@ export default function TasksPage({
 						isFilterPanelOpen={isFilterPanelOpen}
 						onToggleFilterPanel={() => setIsFilterPanelOpen((open) => !open)}
 						isFiltered={filters.ready || filters.needsFeedback || activeFilterCount > 0}
-						onClearFilters={() => changeFilters(CLEAR_TASK_FILTERS)}
+						onClearFilters={() =>
+							changeFilters({ ...CLEAR_TASK_FILTERS, projectKey: filters.projectKey ? "" : undefined })
+						}
 						laneMode={laneMode}
 						onLaneModeChange={changeLaneMode}
 						hasTasksWithMilestones={hasTasksWithMilestones}
@@ -430,6 +451,7 @@ export default function TasksPage({
 							labels={labels}
 							types={availableTypes}
 							priorities={availablePriorities}
+							boardProjects={boardProjects}
 							milestones={milestones}
 							milestoneEntities={milestoneEntities}
 						/>

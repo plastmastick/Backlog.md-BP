@@ -26,7 +26,7 @@ import type { TranslationKey } from "../i18n";
 import { useBrowserAccess } from "../contexts/BrowserAccessContext";
 import { useBoardProjects, useBoardTaskLabel } from "../contexts/ProjectContext";
 import { useRecordLinkIndices } from "../contexts/TaskIdIndexContext";
-import { useLiveProject } from "../contexts/WorkspaceContext";
+import { useHideDraftActions, useLiveProject } from "../contexts/WorkspaceContext";
 import AcceptanceCriteriaEditor from "./AcceptanceCriteriaEditor";
 import { ProgressRing } from "./AcceptanceCriteriaProgress";
 import ActionsMenu, { type MenuAction } from "./ActionsMenu";
@@ -255,6 +255,7 @@ export default function TaskDetails({
   useEffect(() => { demotionTranslate.current = t; }, [t]);
   const { apiClient, canWrite } = useBrowserAccess();
   const liveProject = useLiveProject();
+  const hideDraftActions = useHideDraftActions();
   const recordLinkIndices = useRecordLinkIndices();
   const isCreateMode = !task;
   const capabilities = useMemo(
@@ -2195,7 +2196,7 @@ export default function TaskDetails({
       else navigate({ pathname: addressBarLocation.pathname, search: addressBarLocation.search, hash: TASK_HISTORY_FRAGMENT },
         { replace: true, state: addressBarLocation.state });
     } }] : []),
-    ...(canDemote ? [{ label: t("taskDetails.demoteToDraft"), onSelect: () => void handleDemote() }] : []),
+    ...(canDemote && !hideDraftActions ? [{ label: t("taskDetails.demoteToDraft"), onSelect: () => void handleDemote() }] : []),
     ...(canArchive ? [{ label: t("common.archive"), onSelect: () => void handleArchive() }] : []),
   ];
   const pageActions = isEditing ? (

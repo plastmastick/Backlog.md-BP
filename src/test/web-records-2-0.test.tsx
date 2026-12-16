@@ -3,7 +3,7 @@ import { JSDOM } from "jsdom";
 import { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { HashRouter, MemoryRouter, Route, Routes } from "react-router-dom";
 import { type TaskDetail, toTaskDetail } from "../core/task-detail.ts";
 import type { Decision, Document, Task } from "../types/index.ts";
 import { AppContent } from "../web/App.tsx";
@@ -19,6 +19,7 @@ import { I18nProvider } from "../web/contexts/I18nContext.tsx";
 import { TaskIdIndexProvider } from "../web/contexts/TaskIdIndexContext.tsx";
 import { ThemeProvider } from "../web/contexts/ThemeContext.tsx";
 import type { DecisionWithDetail, DocumentWithDetail } from "../web/lib/api.ts";
+import type { BrowserSnapshot } from "../web/lib/browser-snapshot.ts";
 import { setNativeInputValue } from "./react-dom-input.ts";
 
 const originalFetch = globalThis.fetch;
@@ -107,23 +108,39 @@ afterEach(() => {
 	savedGlobals.clear();
 });
 
-async function mount(node: ReactNode, initialEntry = "/") {
+async function mount(node: ReactNode, initialEntry = "/", basename?: string) {
 	await act(async () => {
 		root?.render(
 			<ThemeProvider>
 				<BrowserAccessProvider>
-					<MemoryRouter key={initialEntry} initialEntries={[initialEntry]}>{node}</MemoryRouter>
+					<MemoryRouter key={initialEntry} initialEntries={[initialEntry]} basename={basename}>
+						{node}
+					</MemoryRouter>
 				</BrowserAccessProvider>
 			</ThemeProvider>,
 		);
 	});
 }
 
-function findButton(label: string): HTMLButtonElement | undefined {
-	return Array.from(container.querySelectorAll("button")).find(
-		(btn) => btn.textContent?.trim() === label,
-	) as HTMLButtonElement | undefined;
+function findButton(label: string, scope: ParentNode = container): HTMLButtonElement | undefined {
+	return Array.from(scope.querySelectorAll("button")).find(
+		(button) => !button.closest("[hidden]") && button.textContent?.trim() === label,
+	);
 }
+
+function folderContents(button: HTMLButtonElement): HTMLElement {
+	const contents = document.getElementById(button.getAttribute("aria-controls") ?? "");
+	if (!contents) throw new Error(`Missing contents for folder ${button.textContent}`);
+	return contents;
+}
+
+function visibleDocumentHrefs(scope: ParentNode = container): (string | null)[] {
+	return Array.from(scope.querySelectorAll('a[aria-label^="Open "]'))
+		.filter((link) => !link.closest("[hidden]"))
+		.map((link) => link.getAttribute("href"));
+}
+
+const sampleDocument = { createdDate: "2026-01-01", rawContent: "" };
 
 describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
 	it("masks only the document's own leading ID and the task-materials segment, without changing either href", async () => {
@@ -214,6 +231,30 @@ describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
 		const linkFor = (path: string) => container.querySelector(`a[href="/documentation/file?${new URLSearchParams({ path })}"]`);
 		const refresh = () => act(async () => socket?.onmessage?.({ data: "tasks-updated" }));
 		const finish = (index: number, response: Response) => act(async () => completedReads[index]!.resolve(response));
+		const folderIn = (scope: ParentNode, name: string) =>
+			[...scope.querySelectorAll<HTMLButtonElement>(":scope > li > h3 > button")].find(
+				(button) => button.querySelector("span")?.textContent === name,
+			);
+		const contentsOf = (button: HTMLButtonElement) => document.getElementById(button.getAttribute("aria-controls")!)!;
+		const toggle = (button: HTMLButtonElement) => act(async () => button.click());
+		const materials = [...container.querySelectorAll<HTMLButtonElement>("h3 > button")].find(
+			(button) => button.querySelector("span")?.textContent === "task-materials",
+		)!;
+		expect(managedLink()).toBeNull();
+		await toggle(materials);
+		const materialsContents = contentsOf(materials);
+		const managedFolder = folderIn(materialsContents, "item-009.02")!;
+		await toggle(managedFolder);
+		const notes = folderIn(contentsOf(managedFolder), "notes")!;
+		await toggle(notes);
+		for (const name of ["ITEM-10", "ITEM-11", "ITEM-12", "ITEM-13", "ITEM-14", "ITEM-15", "ITEM-16", "ITEM-17", "ITEM-18", "ITEM-19"]) {
+			await toggle(folderIn(materialsContents, name)!);
+		}
+		for (const [name, child] of [["OTHER-16", "nested"], ["ITEM-16-suffix", "ITEM-16"]] as const) {
+			const folder = folderIn(materialsContents, name)!;
+			await toggle(folder);
+			await toggle(folderIn(contentsOf(folder), child)!);
+		}
 		expect(managedLink()?.textContent).toContain("[ITEM-9.2] Managed ITEM-10");
 		expect(linkFor(ordinary.path)?.textContent).toContain("ITEM-010: Plain ITEM-9.2");
 		await finish(0, unavailable());
@@ -228,19 +269,22 @@ describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
 		expect(linkFor(moving.path)?.textContent).toContain("[SMP-16] Moved task");
 		expect(linkFor(exactA.path)?.textContent).toContain("[ITEM-18] First exact collision");
 		expect(linkFor(exactB.path)?.textContent).toContain("[ITEM-19] Second exact collision");
-		const folder = [...container.querySelectorAll("h3 button")].find((item) => item.textContent?.includes("task-materials/SMP-009.02/notes"));
-		expect(folder).toBeDefined();
-		await act(async () => (folder as HTMLButtonElement).click());
-		expect(managedLink()?.closest("ul")?.hidden).toBe(true);
-		await act(async () => (folder as HTMLButtonElement).click());
-		expect(managedLink()?.closest("ul")?.hidden).toBe(false);
+		expect(folderIn(materialsContents, "SMP-009.02")).toBe(managedFolder);
+		expect(folderIn(contentsOf(managedFolder), "notes")).toBe(notes);
+		await toggle(managedFolder);
+		expect(managedLink()).toBeNull();
+		await toggle(managedFolder);
+		expect(managedLink()?.closest("ul")?.id).toBe(contentsOf(folderIn(contentsOf(managedFolder), "notes")!).id);
 		for (const label of [
-			"task-materials/SMP-10", "[ITEM-9.2] Different task", "Notes for ITEM-10", "ITEM-10-extra: Not an ID token",
-			"ITEM-11: Missing task", "ITEM-10: Different even if path is missing", "task-materials/OTHER-16/nested",
-			"ITEM-13: Unknown key", "ITEM-14: Archived task", "ITEM-15: True draft", "task-materials/ITEM-16-suffix/ITEM-16",
-			"ITEM-17: Archived flag only", "SMP-16",
+			"[ITEM-9.2] Different task", "Notes for ITEM-10", "ITEM-10-extra: Not an ID token",
+			"ITEM-11: Missing task", "ITEM-10: Different even if path is missing", "ITEM-13: Unknown key",
+			"ITEM-14: Archived task", "ITEM-15: True draft", "ITEM-17: Archived flag only",
 		]) expect(container.textContent).toContain(label);
-		expect(container.textContent).not.toMatch(/task-materials\/(?:SMP-(?:11|12|13|14|15|17|18|19|16\/nested)|OTH-19)/);
+		for (const label of ["SMP-10", "ITEM-11", "ITEM-12", "ITEM-13", "ITEM-14", "ITEM-15", "SMP-16", "ITEM-17", "ITEM-18", "ITEM-19"]) {
+			expect(folderIn(materialsContents, label)).toBeDefined();
+		}
+		expect(folderIn(contentsOf(folderIn(materialsContents, "OTHER-16")!), "nested")).toBeDefined();
+		expect(folderIn(contentsOf(folderIn(materialsContents, "ITEM-16-suffix")!), "ITEM-16")).toBeDefined();
 		const search = container.querySelector<HTMLInputElement>('input[aria-label="Search docs"]')!;
 		await act(async () => setNativeInputValue(search, "ITEM-010: Plain"));
 		expect(container.textContent).toContain("SMP-010: Plain");
@@ -296,6 +340,228 @@ describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
 		</Routes></I18nProvider>, "/documentation/doc-980");
 		expect(container.querySelector('[role="alert"]')?.textContent).toBe("Sample diagnostic");
 		expect(findButton("Повторить")).toBeDefined();
+	});
+
+	it("shows root documents and reveals one folder level at a time without changing document links", async () => {
+		const docs: DocumentWithDetail[] = [
+			{ ...sampleDocument, id: "", kind: "file", title: "Notes", path: "beta/reference/Notes & Tips.MD" },
+			{ ...sampleDocument, id: "", kind: "file", title: "Notes", path: "alpha/reference/examples/Notes & Tips.MD" },
+			{
+				...sampleDocument,
+				id: "doc-12",
+				title: "Notes",
+				path: "alpha/reference/examples/doc-12 - Notes.md",
+				updatedDate: "2026-01-02",
+			},
+			{ ...sampleDocument, id: "doc-13", title: "Start", path: "alpha/doc-13 - Start.md" },
+			{ ...sampleDocument, id: "doc-11", title: "Intro", path: "doc-11 - Intro.md" },
+		];
+		await mount(<DocumentationIndex docs={docs} isLoading={false} onRetry={() => {}} />, "/documentation");
+
+		const alpha = findButton("alpha3")!;
+		const beta = findButton("beta1")!;
+		expect(findButton("Top level1")?.getAttribute("aria-expanded")).toBe("true");
+		expect(alpha.compareDocumentPosition(beta) & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(alpha.getAttribute("aria-expanded")).toBe("false");
+		expect(beta.getAttribute("aria-expanded")).toBe("false");
+		expect(visibleDocumentHrefs()).toEqual(["/documentation/11/intro"]);
+		expect(findButton("reference2")).toBeUndefined();
+
+		await act(async () => alpha.click());
+		const alphaReference = findButton("reference2", folderContents(alpha))!;
+		expect(alphaReference.getAttribute("aria-expanded")).toBe("false");
+		expect(visibleDocumentHrefs(folderContents(alpha))).toEqual(["/documentation/13/start"]);
+		expect(findButton("examples2")).toBeUndefined();
+		await act(async () => alphaReference.click());
+		const examples = findButton("examples2", folderContents(alphaReference))!;
+		expect(examples.getAttribute("aria-expanded")).toBe("false");
+		await act(async () => examples.click());
+		const exampleLinks = [
+			"/documentation/12/notes",
+			"/documentation/file?path=alpha%2Freference%2Fexamples%2FNotes+%26+Tips.MD",
+		];
+		expect(visibleDocumentHrefs(folderContents(examples))).toEqual(exampleLinks);
+
+		await act(async () => beta.click());
+		const betaReference = findButton("reference1", folderContents(beta))!;
+		expect(betaReference.getAttribute("aria-expanded")).toBe("false");
+		await act(async () => betaReference.click());
+		await act(async () => alpha.click());
+		expect(alpha.getAttribute("aria-expanded")).toBe("false");
+		expect(betaReference.getAttribute("aria-expanded")).toBe("true");
+		expect(visibleDocumentHrefs()).toEqual([
+			"/documentation/11/intro",
+			"/documentation/file?path=beta%2Freference%2FNotes+%26+Tips.MD",
+		]);
+		await act(async () => alpha.click());
+		expect(findButton("reference2", folderContents(alpha))?.getAttribute("aria-expanded")).toBe("true");
+		expect(visibleDocumentHrefs(folderContents(alpha))).toEqual(["/documentation/13/start", ...exampleLinks]);
+	});
+
+	it("preserves browse expansion while the normalized search owns a separate collapse state", async () => {
+		const docs: DocumentWithDetail[] = [
+			{ ...sampleDocument, id: "doc-21", title: "Aurora", path: "alpha/reference/aurora.md", labels: ["guide"] },
+			{ ...sampleDocument, id: "doc-22", title: "Aurora Draft", path: "alpha/reference/draft.md" },
+			{ ...sampleDocument, id: "doc-23", title: "Atlas", path: "alpha/reference/atlas.md", labels: ["guide"] },
+			{ ...sampleDocument, id: "doc-24", title: "Appendix", path: "beta/reference/appendix.md", labels: ["guide"] },
+		];
+		await mount(<DocumentationIndex docs={docs} isLoading={false} onRetry={() => {}} />, "/documentation");
+		await act(async () => findButton("beta1")!.click());
+		await act(async () => findButton("reference1")!.click());
+		const search = container.querySelector<HTMLInputElement>('input[aria-label="Search docs"]')!;
+
+		await act(async () => setNativeInputValue(search, "aurora"));
+		expect(visibleDocumentHrefs()).toEqual(["/documentation/21/aurora", "/documentation/22/aurora-draft"]);
+		await act(async () => findButton("reference2")!.click());
+		await act(async () => setNativeInputValue(search, "AURORA"));
+		expect(findButton("reference2")?.getAttribute("aria-expanded")).toBe("false");
+
+		await act(async () => findButton("LabelsAll")!.click());
+		const guide = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+		await act(async () => guide.click());
+		expect(findButton("reference1")?.getAttribute("aria-expanded")).toBe("false");
+		expect(visibleDocumentHrefs()).toEqual([]);
+
+		await act(async () => setNativeInputValue(search, "atlas"));
+		expect(visibleDocumentHrefs()).toEqual(["/documentation/23/atlas"]);
+		await act(async () => setNativeInputValue(search, "no match"));
+		expect(container.textContent).toContain("No documents match these filters");
+		await act(async () => setNativeInputValue(search, ""));
+		expect(findButton("alpha2")?.getAttribute("aria-expanded")).toBe("false");
+		expect(visibleDocumentHrefs()).toEqual(["/documentation/24/appendix"]);
+	});
+
+	it("keeps all 22 levels accessible in search while limiting folder indentation", async () => {
+		const levels = Array.from({ length: 22 }, (_, index) => `level-${index + 1}`);
+		const doc: DocumentWithDetail = {
+			...sampleDocument,
+			id: "",
+			kind: "file",
+			title: "Deep Guide",
+			path: `${levels.join("/")}/Deep Guide.MD`,
+		};
+		await mount(
+			<DocumentationIndex docs={[doc]} isLoading={false} onRetry={() => {}} />,
+			"/documentation?search=deep+guide",
+		);
+
+		let scope = container;
+		for (const [depth, level] of levels.entries()) {
+			const button = findButton(`${level}1`, scope)!;
+			expect(button.getAttribute("aria-expanded")).toBe("true");
+			scope = folderContents(button);
+			expect(scope).toMatchObject({ tagName: "UL", hidden: false });
+			// JSDOM does not lay out the page; verify where the padding utility is applied.
+			expect(scope.classList.contains("pl-3")).toBe(depth < 4);
+		}
+
+		const deepest = findButton("level-221")!;
+		expect(deepest.matches('[aria-label], [aria-labelledby], [aria-hidden="true"]')).toBe(false);
+		const nameParts = Array.from(deepest.children)
+			.filter((child) => !child.matches('[aria-hidden="true"], [hidden]'))
+			.map((child) => child.textContent);
+		expect(nameParts).toEqual(["level-22", "1"]);
+		const href = `/documentation/file?path=${levels.join("%2F")}%2FDeep+Guide.MD`;
+		expect(visibleDocumentHrefs(scope)).toEqual([href]);
+		await act(async () => deepest.click());
+		expect(deepest.getAttribute("aria-expanded")).toBe("false");
+		expect(visibleDocumentHrefs(scope)).toEqual([]);
+		await act(async () => deepest.click());
+		expect(visibleDocumentHrefs(scope)).toEqual([href]);
+	});
+
+	it("merges folder paths across workspace projects and preserves local and cross-project links", async () => {
+		const docs: DocumentWithDetail[] = [
+			{
+				...sampleDocument,
+				id: "doc-31",
+				title: "Root Guide",
+				path: "shared/root.md",
+				labels: ["guide"],
+				projectScope: { id: ".", treePath: ".", projectName: "Sample Workspace" },
+			},
+			{
+				...sampleDocument,
+				id: "doc-31",
+				title: "Child Guide",
+				path: "shared/child.md",
+				labels: ["guide"],
+				projectScope: { id: "sample", treePath: "sample", projectName: "Sample Project" },
+			},
+		];
+		const index = <DocumentationIndex docs={docs} isLoading={false} onRetry={() => {}} />;
+		await mount(
+			<BrowserAccessProvider workspaceRecords>{index}</BrowserAccessProvider>,
+			"/workspace/documentation?label=guide",
+			"/workspace",
+		);
+		const shared = findButton("shared2")!;
+		await act(async () => shared.click());
+		expect(visibleDocumentHrefs(folderContents(shared))).toEqual([
+			"/workspace/documentation/31/root-guide",
+			"/projects/sample/documentation/31/child-guide",
+		]);
+
+		await mount(
+			<BrowserAccessProvider workspaceRecords projectId="sample">{index}</BrowserAccessProvider>,
+			"/projects/sample/documentation?project=sample",
+			"/projects/sample",
+		);
+		await act(async () => findButton("shared1")!.click());
+		expect(visibleDocumentHrefs()).toEqual(["/projects/sample/documentation/31/child-guide"]);
+	});
+
+	it("opens a nested snapshot document in the hash router and returns to the filtered index", async () => {
+		const docs: DocumentWithDetail[] = [
+			{
+				...sampleDocument,
+				id: "doc-41",
+				title: "Snapshot Guide",
+				path: "reference/examples/guide.md",
+				labels: ["guide"],
+				rawContent: "Published sample content.",
+			},
+		];
+		const snapshot: BrowserSnapshot = {
+			version: "1.0.0",
+			config: { projectName: "Sample Snapshot", statuses: [], labels: [], dateFormat: "YYYY-MM-DD" },
+			docs,
+		};
+		const indexHash = "#/documentation?search=snapshot&label=guide";
+		window.history.replaceState(null, "", `/snapshot.html${indexHash}`);
+		await act(async () => {
+			root?.render(
+				<ThemeProvider>
+					<BrowserAccessProvider snapshot={snapshot}>
+						<HashRouter window={window} useTransitions={false}>
+							<Routes>
+								<Route
+									path="documentation"
+									element={<DocumentationIndex docs={docs} isLoading={false} onRetry={() => {}} />}
+								/>
+								<Route
+									path="documentation/:id/:title?"
+									element={<DocumentationDetail refreshVersion={0} onRefreshData={async () => {}} />}
+								/>
+							</Routes>
+						</HashRouter>
+					</BrowserAccessProvider>
+				</ThemeProvider>,
+			);
+		});
+		const detailHash = "#/documentation/41/snapshot-guide";
+		const reference = findButton("reference1")!;
+		expect(findButton("examples1", folderContents(reference))?.getAttribute("aria-expanded")).toBe("true");
+		expect(visibleDocumentHrefs()).toEqual([detailHash]);
+		expect(container.querySelector('a[href="#/documentation/new"]')).toBeNull();
+		await act(async () => container.querySelector<HTMLAnchorElement>(`a[href="${detailHash}"]`)!.click());
+		expect(window.location.hash).toBe(detailHash);
+		expect(container.textContent).toContain("Published sample content.");
+		const close = container.querySelector<HTMLAnchorElement>('a[aria-label="Close document"]')!;
+		expect(close.getAttribute("href")).toBe(indexHash);
+		await act(async () => close.click());
+		expect(window.location.hash).toBe(indexHash);
+		expect(visibleDocumentHrefs()).toEqual([detailHash]);
 	});
 
 	it("auto-links doc-N and decision-N references outside code/paths and rewrites workspace/standalone asset URLs", () => {
@@ -605,28 +871,6 @@ describe("Backlog 2.0 Web UI docs, decisions, assets, and governance", () => {
 
 		expect(supersedePayload).toEqual({ title: "Use Postgres" });
 		expect(container.querySelector("h1")?.textContent).toBe("Use Postgres");
-
-		// Verify workspace project scope filtering on DocumentationIndex and DecisionLog
-		const scopedDocs: DocumentWithDetail[] = [
-			{
-				id: "doc-1",
-				title: "Workspace Charter",
-				createdDate: "2026-01-01",
-				rawContent: "",
-				projectScope: { id: ".", treePath: ".", projectName: "Workspace" },
-			},
-			{
-				id: "doc-1",
-				title: "API Guide",
-				createdDate: "2026-01-02",
-				rawContent: "",
-				projectScope: { id: "api", treePath: "api", projectName: "API Service" },
-			},
-		];
-		await mount(<DocumentationIndex docs={scopedDocs} isLoading={false} onRetry={() => {}} />, "/documentation");
-		const scopeSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Project scope"]')!;
-		expect(scopeSelect).toBeTruthy();
-		expect(container.querySelector('a[href^="/projects/api/documentation/1"]')).toBeTruthy();
 
 		const scopedDecisions: DecisionWithDetail[] = [
 			{ ...oldDecision, projectScope: { id: ".", treePath: ".", projectName: "Workspace" } },
