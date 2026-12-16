@@ -133,8 +133,10 @@ export function AppContent({
   const isCreatingDraft = taskView.kind === 'create' && taskView.mode === 'draft';
   const isCreatingUuid = taskView.kind === 'create' && taskView.mode === 'uuid';
   const [statuses, setStatuses] = useState<string[]>([]);
-  const [availableLabels, setAvailableLabels] = useState<string[]>([]);
   const [config, setConfig] = useState<BacklogConfig | null>(null);
+  const availableLabels = React.useMemo(() => collectAvailableLabels([], config?.labels ?? []), [config]);
+  const [projectCatalogCurrent, setProjectCatalogCurrent] = useState(false);
+  const [pendingSettingsSaves, setPendingSettingsSaves] = useState(0);
   const availableTypes = React.useMemo(() => getTaskTypeValues(config), [config]);
   const [milestoneEntities, setMilestoneEntities] = useState<Milestone[]>([]);
   const [archivedMilestones, setArchivedMilestones] = useState<Milestone[]>([]);
@@ -172,6 +174,8 @@ export function AppContent({
   
   const hasBeenRunningRef = useRef(false);
   const loadAllDataRequestRef = useRef(0);
+  // A new config read invalidates older snapshots immediately; a save does so only after success.
+  const configRequestsRef = useRef({ sequence: 0, latest: 0 });
   const hasLoadedDataRef = useRef(false);
   const pendingDataRequestRef = useRef<number | null>(null);
   // Scope of the in-flight data request (only meaningful while
@@ -263,9 +267,14 @@ export function AppContent({
   const loadAllData = useCallback(async () => {
     const requestId = loadAllDataRequestRef.current + 1;
     loadAllDataRequestRef.current = requestId;
+    const configRequests = configRequestsRef.current;
+    const configRequestId = ++configRequests.sequence;
+    configRequests.latest = configRequestId;
 	protocolOnlyLoadingRef.current = false;
 		pendingDataRequestRef.current = requestId;
 		pendingScopeRankRef.current = 2;
+		// The cached catalog can stay visible during refresh, but it cannot invalidate a URL key.
+		setProjectCatalogCurrent(false);
 		try {
 			// Show the blocking skeleton only before the first successful load; later
 			// refreshes keep the current content on screen and update it in place.
@@ -287,8 +296,7 @@ export function AppContent({
       }
 
       setStatuses(statusesData);
-      setAvailableLabels(collectAvailableLabels([], configData.labels || []));
-      setConfig(configData);
+      if (configRequests.latest === configRequestId) setConfig(configData);
       setMilestoneEntities(milestonesData);
       setArchivedMilestones(archivedMilestonesData);
 
@@ -300,6 +308,7 @@ export function AppContent({
 
       applySearchResults(searchResults);
       hasLoadedDataRef.current = true;
+      setProjectCatalogCurrent(true);
 
       if (canWrite) {
         void apiClient.fetchDuplicateTaskRepairPlan().then((duplicatePlan) => {
@@ -321,6 +330,25 @@ export function AppContent({
       }
     }
   }, [applySearchResults, applyLoadError, applyDuplicateRepairPlan, canWrite]);
+
+  const saveSettings = async (payload: BacklogConfig) => {
+    const configRequests = configRequestsRef.current;
+    const configRequestId = ++configRequests.sequence;
+    setPendingSettingsSaves((count) => count + 1);
+    try {
+      const savedConfig = await apiClient.updateConfig(payload);
+      if (configRequestId > configRequests.latest) {
+        configRequests.latest = configRequestId;
+        setConfig(savedConfig);
+      } else if (standaloneLiveBoard) {
+        // The newer read could have finished before this write. Read again after the write, without trusting either snapshot.
+        void loadAllData();
+      }
+      return savedConfig;
+    } finally {
+      setPendingSettingsSaves((count) => count - 1);
+    }
+  };
 
   React.useEffect(() => {
     // Only load data when initialized
@@ -719,6 +747,7 @@ export function AppContent({
       availableTypes={availableTypes}
       isLoading={isLoading}
       loadError={loadError}
+      projectCatalogCurrent={projectCatalogCurrent && pendingSettingsSaves === 0}
       hideEmptyColumns={config?.hideEmptyColumns ?? false}
       dateFormat={config?.dateFormat}
       onOpenTask={handleOpenTask}
@@ -879,7 +908,7 @@ export function AppContent({
                 <Route path="releases/:id" element={<ReleaseDetailPage />} />
               </>
             )}
-            <Route path="settings" element={<Settings onSaved={setConfig} />} />
+            <Route path="settings" element={<Settings saveConfig={saveSettings} />} />
             <Route path="users" element={standaloneLiveBoard ? <UsersPage /> : <Navigate to={landingPath} replace />} />
             {!canWrite && <Route path="*" element={<Navigate to={landingPath} replace />} />}
           </Route>

@@ -482,6 +482,7 @@ export const ru = {
 	"tasks.filterByField": "Фильтр: {field}",
 	"tasks.filterByPriority": "Фильтр по приоритету",
 	"tasks.filterByMilestone": "Фильтр по вехе",
+	"tasks.filterByProject": "Фильтр по проекту",
 	"tasks.noMilestone": "Без вехи",
 	"tasks.noPriority": "Без приоритета",
 	"tasks.priorityLabel": "Приоритет: {priority}",
