@@ -73,16 +73,12 @@ export interface TaskStageEntry {
 	initial?: true;
 }
 
-export const TASK_WORK_OPTIONS = ["llm-areview", "llm-dev", "llm-qa"] as const;
-export type TaskWorkOption = (typeof TASK_WORK_OPTIONS)[number];
-
 export interface Task extends TaskRoles {
 	id: string;
 	/** Internal record identity, independent of the reusable task ID. */
 	taskGeneration?: string;
 	title: string;
 	projectKey?: string;
-	workOptions?: TaskWorkOption[];
 	jiraKey?: string | null;
 	jiraTitle?: string | null;
 	status: TaskStatus;
@@ -168,7 +164,6 @@ export function isReadOnlyTask(task: Task): boolean {
 export interface TaskCreateInput extends TaskRoles {
 	title: string;
 	projectKey?: string;
-	workOptions?: TaskWorkOption[];
 	dueDate?: string;
 	description?: string;
 	status?: TaskStatus;
@@ -200,7 +195,6 @@ export type TaskActivityEntry =
 
 export interface TaskUpdateInput extends TaskRoles, Pick<Task, "jiraKey" | "jiraTitle"> {
 	functionalSummary?: string;
-	workOptions?: TaskWorkOption[];
 	expectedRevision?: string;
 	projectKey?: string;
 	title?: string;

@@ -268,7 +268,6 @@ export function normalizeTaskCreatePayload(
 			title: payload.title,
 			// Preserve invalid supplied values so Core can reject them rather than infer a project.
 			projectKey: payload.projectKey as TaskCreateInput["projectKey"],
-			workOptions: payload.workOptions as TaskCreateInput["workOptions"],
 			dueDate: dueDate.value ?? undefined,
 			description: readOptionalString(payload, "description"),
 			status: readOptionalString(payload, "status"),
@@ -385,8 +384,6 @@ export function normalizeTaskUpdatePayload(
 	}
 	if (Object.hasOwn(payload, "projectKey"))
 		updateInput.projectKey = payload.projectKey as TaskUpdateInput["projectKey"];
-	if (Object.hasOwn(payload, "workOptions"))
-		updateInput.workOptions = payload.workOptions as TaskUpdateInput["workOptions"];
 	if ("expectedRevision" in payload) {
 		if (typeof payload.expectedRevision !== "string" || !payload.expectedRevision) {
 			return { ok: false, error: "expectedRevision must be a non-empty string." };

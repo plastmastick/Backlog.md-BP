@@ -16,7 +16,6 @@ import { parseTaskActivity } from "../utils/task-activity.ts";
 import { readTaskGeneration } from "../utils/task-generation.ts";
 import { getTaskRevision } from "../utils/task-revision.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
-import { readTaskWorkOptions } from "../utils/task-work-options.ts";
 import { markdownHeader, readMarkdownFile } from "./document-file.ts";
 import { parseNormalizedFrontmatter } from "./frontmatter.ts";
 import {
@@ -88,7 +87,6 @@ export function parseTask(content: string): Task {
 	const statusHistory = parseStatusHistory(frontmatter.status_history, status);
 	const activityHistory = parseTaskActivity(frontmatter.activity_history);
 	const taskGeneration = readTaskGeneration(frontmatter.task_generation);
-	const workOptions = readTaskWorkOptions(frontmatter.work_options);
 	const dependencies = frontmatter.dependencies;
 	if (Array.isArray(dependencies)) {
 		const invalidIndex = dependencies.findIndex(isStructuredDependency);
@@ -123,7 +121,6 @@ export function parseTask(content: string): Task {
 		status,
 		...(statusHistory && { statusHistory }),
 		...(activityHistory && { activityHistory }),
-		...(workOptions.length > 0 && { workOptions }),
 		assignee: Array.isArray(frontmatter.assignee)
 			? frontmatter.assignee.map(String)
 			: frontmatter.assignee

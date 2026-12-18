@@ -183,25 +183,11 @@ board_status_groups:
 
 Точки входа: [обновление задач](src/core/backlog.ts), [запись Markdown и блокировки](src/file-system/operations.ts), [API переноса](src/server/project.ts), [сообщения доски](src/web/components/Board.tsx), [поля событий](src/utils/task-activity.ts), [карточка](src/web/components/TaskDetails.tsx). Проверка сбоев записи и освобождения, правок черновика и частичного переноса: `bun test --timeout=15000 src/test/server-task-roles.test.ts src/test/stage-history-storage.test.ts src/test/core-move-tasks-to-status.test.ts src/test/web-board-batch-move.test.tsx src/test/web-draft-editing.test.tsx`.
 
-## Опции Работы
+## Совместимость Старых Карточек
 
-Карточка хранит отдельный необязательный список Markdown `work_options`, например `work_options: [llm-areview, llm-dev]`. Это не `labels`. Опции независимы и могут сочетаться:
+Старый верхнеуровневый ключ `work_options` не отображается и удаляется при следующей записи карточки, в том числе при повышении черновика и присвоении числового ID в очереди UUID. Чтение не меняет файлы. Вложенные одноимённые ключи, текст Markdown и метки сохраняются. API игнорирует `workOptions` независимо от значения и не возвращает поле. Старые флаги CLI удалены.
 
-| Значение | Что обозначает |
-| --- | --- |
-| `llm-areview` | Помощь в подготовке материалов для согласования, не само согласование. |
-| `llm-dev` | Помощь в разработке после согласования человеком. |
-| `llm-qa` | Помощь только в допустимой независимой проверке QA. |
-
-Эти метаданные сами ничего не запускают, не дают новых прав и не заменяют проверки, ревью или приёмку человеком. `llm-only` не поддерживается. Дубли при записи удаляются; неизвестные значения в существующем Markdown игнорируются, а в запросах CLI/API отклоняются до записи. У старых карточек без поля нет выбранных опций. Частичная правка без `workOptions` сохраняет список, а его замена или очистка не меняет ярлыки, статус, роли, историю или ID.
-
-**CLI:** `backlog task create "Sample task" --work-options llm-areview,llm-dev`, `backlog task edit SAMPLE-123 --work-options llm-dev --work-options llm-qa`, `backlog task edit SAMPLE-123 --clear-work-options`. При редактировании `--work-options` заменяет весь список; пустое значение или список с пустым элементом (например `--work-options=,`) отклоняется без записи. Для удаления поля, в том числе если оно содержит только неизвестные старые значения, используйте отдельную очистку; её нельзя сочетать с заменой. Чтение: `backlog task view SAMPLE-123 --json` (`task.workOptions`) или `--plain`. `draft create` и `draft edit` принимают те же флаги, что и соответствующие команды для задач. `draft promote` сохраняет список, если не указан `--work-options`. `task create --uuid` сохраняет опции в очереди; действия публикации не менялись.
-
-**API:** `POST /api/tasks`, `POST /api/uuid-tasks`, `PUT /api/tasks/:id` и `POST /api/drafts/:id/promote` принимают `{"workOptions":["llm-dev","llm-qa"]}`. Пустой массив удаляет ключ, даже если его значения не распознаются; отсутствие поля при правке или повышении оставляет поддерживаемые опции прежними. `GET /api/tasks/:id` возвращает `workOptions`, если список не пуст. **Веб:** в свойствах карточки можно выбрать несколько опций. При отказе записи остаётся предыдущий сохранённый выбор. После `409 TASK_CHANGED` нажмите **Перечитать карточку** прямо в просмотре: это чтение актуальных значений, не повтор записи.
-
-**Ограничение:** при явной очистке, если в модели уже нет распознанных опций, наличие старого ключа проверяется через чтение Markdown с лимитом 1 МиБ. Для карточек больше этого размера этот путь возвращает ошибку, а не изменяет файл.
-
-Точки входа: [проверка значений](src/utils/task-work-options.ts), [модель](src/core/backlog.ts), [Markdown](src/markdown/serializer.ts), [CLI](src/cli.ts), [API](src/server/project.ts), [карточка](src/web/components/TaskDetails.tsx). Проверка на синтетических карточках: `bun test --timeout=15000 src/test/server-task-roles.test.ts src/test/web-task-detail-deeplink.test.tsx`.
+Реализация: [запись карточки](src/markdown/serializer.ts), [точечные изменения YAML](src/markdown/frontmatter.ts), [присвоение ID](src/core/uuid-task-publication.ts). Проверка без отправки данных: `bun test --isolate --timeout=15000 src/test/server-task-roles.test.ts src/test/server-board-projects.test.ts src/test/web-task-detail-deeplink.test.tsx`.
 
 ## Цвета Типов Задач
 

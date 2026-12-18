@@ -127,6 +127,20 @@ export function stringifyFrontmatter(content: string, data: Record<string, unkno
 	return preserved;
 }
 
+/** ID and project rewrites bypass serializeTask. Keep the original header and body outside the retired entry. */
+export function stripRetiredTaskMetadata(source: string): string {
+	const before = parseNormalizedFrontmatter(source);
+	if (!Object.hasOwn(before.data, "work_options")) return source;
+	const { prefix, text } = preserveUnknownFrontmatter(source, new Set(["work_options"]));
+	const updated = source.replace(/^(\uFEFF?---[^\n]*\n)[\s\S]*?\n(?=---)/, (_, opening) => opening + prefix + text);
+	const after = parseNormalizedFrontmatter(updated);
+	delete before.data.work_options;
+	if (before.content !== after.content || !isDeepStrictEqual(before.data, after.data)) {
+		throw new Error("Cannot remove retired task metadata without changing other fields.");
+	}
+	return updated;
+}
+
 function preserveUnknownFrontmatter(
 	content: string,
 	ownedKeys: Set<string>,

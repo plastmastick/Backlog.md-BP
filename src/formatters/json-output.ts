@@ -25,7 +25,6 @@ type CompactTaskJson = {
 	id: string;
 	title: string;
 	projectKey?: string;
-	workOptions?: Task["workOptions"];
 	status: string;
 	/** True for a task in the archive, which is read-only; false for a task on the board. */
 	archived: boolean;
@@ -165,7 +164,6 @@ function toCompactTaskJson(task: Task): CompactTaskJson {
 		id: task.id,
 		title: task.title,
 		...(task.projectKey !== undefined && { projectKey: task.projectKey }),
-		...(task.workOptions?.length && { workOptions: task.workOptions }),
 		status: task.status,
 		archived: task.source === "archived",
 		type: nullable(task.type),

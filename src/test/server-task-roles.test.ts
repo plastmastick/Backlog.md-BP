@@ -248,196 +248,70 @@ describe("BacklogServer task roles", () => {
 		}
 	});
 
-	it("keeps work options separate from task metadata and rejects unknown values without writing", async () => {
-		const create = await request("/api/tasks", "POST", {
-			title: "Sample work options",
-			labels: ["sample"],
-			taskAnalyst: "@sample-analyst",
-			workOptions: ["llm-dev", "llm-areview", "llm-dev", "llm-qa"],
-		});
-		expect(create.status).toBe(201);
-		const created = (await create.json()) as Task;
-		const { id } = created;
-		const route = `/api/tasks/${id}`;
-		const selected: NonNullable<Task["workOptions"]> = ["llm-areview", "llm-dev", "llm-qa"];
-		expect(created.workOptions).toEqual(selected);
-		const original = await savedMarkdown(id);
-		expect(parseMarkdown(original).frontmatter.work_options).toEqual(selected);
-		for (const workOptions of [["llm-only"], ["llm-dev", "unknown"], "llm-dev", null]) {
-			const invalid = await request(route, "PUT", { title: "Do not save this", workOptions });
-			expect(invalid.status).toBe(400);
-			expect(await invalid.json()).toMatchObject({ field: "workOptions" });
-			expect(await savedMarkdown(id)).toBe(original);
-		}
-		expect((await request("/api/tasks", "POST", { title: "Invalid task", workOptions: ["llm-only"] })).status).toBe(
-			400,
-		);
-		expect(await readdir(filesystem.tasksDir)).toHaveLength(1);
-		const unrelated = await request(route, "PUT", { description: "Unrelated edit" });
-		expect(unrelated.status).toBe(200);
-		expect(((await unrelated.json()) as Task).workOptions).toEqual(selected);
-
-		const cli = (...args: string[]) => $`bun ${CLI_PATH} ${args}`.cwd(root).quiet().nothrow();
-		const view = await cli("task", "view", id, "--json");
-		expect(view.exitCode, view.stderr.toString()).toBe(0);
-		expect(JSON.parse(view.stdout.toString()).task.workOptions).toEqual(selected);
-		const plain = await cli("task", "view", id, "--plain");
-		expect(plain.stdout.toString()).toContain(`Work options: ${selected.join(", ")}`);
-		const edit = await cli("task", "edit", id, "--work-options", "llm-qa,llm-qa", "--work-options", "llm-dev");
-		expect(edit.exitCode, edit.stderr.toString()).toBe(0);
-		expect(parseMarkdown(await savedMarkdown(id)).frontmatter.work_options).toEqual(["llm-dev", "llm-qa"]);
-		const beforeClear = parseMarkdown(await savedMarkdown(id)).frontmatter;
-		const rejected = await cli("task", "edit", id, "--work-options", "llm-only", "--title", "Not written");
-		expect(rejected.exitCode).toBe(1);
-		expect(parseMarkdown(await savedMarkdown(id)).frontmatter).toEqual(beforeClear);
-		const cleared = await request(route, "PUT", { workOptions: [] });
-		expect(cleared.status).toBe(200);
-		const reloaded = await (await request(route)).json();
-		expect(reloaded).not.toHaveProperty("workOptions");
-		const { work_options: _list, updated_date: _then, ...before } = beforeClear;
-		const { updated_date: _now, ...after } = parseMarkdown(await savedMarkdown(id)).frontmatter;
-		expect(after).toEqual(before);
-	});
-
-	it("carries work options through both draft promotion paths and queues them without publishing", async () => {
-		const cli = (...args: string[]) => $`bun ${CLI_PATH} ${args}`.cwd(root).quiet().nothrow();
-		const make = await cli("draft", "create", "Sample CLI draft", "--work-options", "llm-areview");
-		expect(make.exitCode, make.stderr.toString()).toBe(0);
-		const draft = (await filesystem.listDrafts()).find(({ title }) => title === "Sample CLI draft");
-		if (!draft) throw new Error("Missing sample draft");
-		expect(draft.workOptions).toEqual(["llm-areview"]);
-		const edit = await cli("draft", "edit", draft.id, "--work-options", "llm-dev,llm-qa");
-		expect(edit.exitCode, edit.stderr.toString()).toBe(0);
-		const refuse = await request(`/api/drafts/${draft.id}/promote`, "POST", { workOptions: ["llm-only"] });
-		expect(refuse.status).toBe(400);
-		expect((await filesystem.loadDraft(draft.id))?.workOptions).toEqual(["llm-dev", "llm-qa"]);
-		const promoted = await cli("draft", "promote", draft.id);
-		expect(promoted.exitCode, promoted.stderr.toString()).toBe(0);
-		const saved = (await filesystem.listTasks()).find(({ title }) => title === draft.title);
-		expect(saved?.workOptions).toEqual(["llm-dev", "llm-qa"]);
-		const clear = await cli("task", "edit", saved?.id ?? "", "--clear-work-options");
-		expect(clear.exitCode, clear.stderr.toString()).toBe(0);
-		expect(await savedMarkdown(saved?.id ?? "")).not.toContain("work_options:");
-
-		const draftResponse = await request("/api/tasks", "POST", {
-			title: "Sample API draft",
-			status: "Draft",
-			workOptions: ["llm-dev"],
-		});
-		expect(draftResponse.status).toBe(201);
-		const { id } = (await draftResponse.json()) as Task;
-		const put = await request(`/api/tasks/${id}`, "PUT", { status: "To Do", workOptions: ["llm-qa"] });
-		expect(put.status).toBe(200);
-		expect(((await put.json()) as Task).workOptions).toEqual(["llm-qa"]);
-		const uuid = await cli("task", "create", "Sample queued task", "--uuid", "--work-options", "llm-dev");
-		expect(uuid.exitCode, uuid.stderr.toString()).toBe(0);
-		const queue = join(root, "backlog", "task-uuid");
-		const [name] = await readdir(queue);
-		if (!name) throw new Error("Missing sample UUID card");
-		expect(parseMarkdown(await Bun.file(join(queue, name)).text()).frontmatter.work_options).toEqual(["llm-dev"]);
-		const origin = `http://127.0.0.1:${server.getPort()}`;
-		const queued = await fetch(`${origin}/api/uuid-tasks`, {
-			method: "POST",
-			headers: { Origin: origin, "Content-Type": "application/json" },
-			body: JSON.stringify({ title: "Sample API queued task", workOptions: ["llm-qa", "llm-qa"] }),
-		});
-		expect(queued.status, await queued.clone().text()).toBe(201);
-		const savedQueue = (await readdir(queue)).filter((file) => file !== name);
-		expect(savedQueue).toHaveLength(1);
-		expect(parseMarkdown(await Bun.file(join(queue, savedQueue[0] ?? "")).text()).frontmatter.work_options).toEqual([
-			"llm-qa",
-		]);
-
-		const third = await request("/api/tasks", "POST", {
-			title: "Sample promotion",
-			status: "Draft",
-			workOptions: ["llm-dev"],
-		});
-		expect(third.status).toBe(201);
-		const thirdId = ((await third.json()) as Task).id;
-		expect((await request(`/api/drafts/${thirdId}/promote`, "POST", { workOptions: ["llm-areview"] })).status).toBe(
-			200,
-		);
-		expect((await filesystem.listTasks()).find(({ title }) => title === "Sample promotion")?.workOptions).toEqual([
-			"llm-areview",
-		]);
-	});
-
-	it("reads supported options from old Markdown without assigning meaning to unknown values or labels", async () => {
+	it("ignores legacy options in API and CLI reads and drops only the root key on a real edit", async () => {
 		const file = join(filesystem.tasksDir, "task-7 - Sample legacy.md");
-		await Bun.write(
-			file,
-			"---\nid: TASK-7\ntitle: Sample legacy\nstatus: To Do\nlabels: [llm-qa]\nwork_options: [llm-dev, llm-only, llm-dev]\n---\n\nOriginal body.\n",
-		);
+		const body = "\n\n    work_options: body\r\n";
+		const original = `---\nid: TASK-7\ntitle: Sample legacy\nstatus: To Do\nlabels: [llm-qa]\ntask_analyst: sample\nwork_options: [llm-dev]\nother: {work_options: keep}\n---${body}`;
+		await Bun.write(file, original);
 		const route = "/api/tasks/TASK-7";
-		const get = await request(route);
-		expect(get.status).toBe(200);
-		expect(await get.json()).toMatchObject({ workOptions: ["llm-dev"], labels: ["llm-qa"] });
-		const edit = await request(route, "PUT", { description: "Updated body." });
-		expect(edit.status).toBe(200);
-		expect(parseMarkdown(await Bun.file(file).text()).frontmatter).toMatchObject({
-			work_options: ["llm-dev"],
-			labels: ["llm-qa"],
-		});
-	});
-
-	it("rejects explicit empty CLI work options without creating, promoting or editing a card", async () => {
+		const detail = await (await request(route)).json();
+		expect(detail).toMatchObject({ labels: ["llm-qa"], taskAnalyst: "sample" });
+		expect(detail).not.toHaveProperty("workOptions");
+		const list = (await (await request("/api/tasks")).json()) as Task[];
+		expect(list).toHaveLength(1);
+		expect(list[0]).not.toHaveProperty("workOptions");
 		const cli = (...args: string[]) => $`bun ${CLI_PATH} ${args}`.cwd(root).quiet().nothrow();
-		const created = await request("/api/tasks", "POST", { title: "Sample existing", workOptions: ["llm-dev"] });
-		const { id } = (await created.json()) as Task;
-		const before = await savedMarkdown(id);
-		const draft = await request("/api/tasks", "POST", {
-			title: "Sample draft",
-			status: "Draft",
-			workOptions: ["llm-qa"],
-		});
-		const draftId = ((await draft.json()) as Task).id;
-		const originalDraft = await filesystem.loadDraft(draftId);
-		if (!originalDraft?.filePath) throw new Error("Missing sample draft");
-		const originalDraftText = await Bun.file(originalDraft.filePath).text();
-		for (const value of ["", ","]) {
-			for (const args of [
-				["task", "create", "No card"],
-				["task", "create", "No queued card", "--uuid"],
-				["draft", "promote", draftId],
-				["task", "edit", id, "--title", "Not written"],
-			]) {
-				const rejected = await cli(...args, `--work-options=${value}`);
-				expect(rejected.exitCode).toBe(1);
-				expect(rejected.stderr.toString()).toContain("non-empty list of work options");
-			}
+		const json = await cli("task", "view", "TASK-7", "--json");
+		expect(JSON.parse(json.stdout.toString()).task).not.toHaveProperty("workOptions");
+		const plain = await cli("task", "view", "TASK-7", "--plain");
+		expect(plain.exitCode).toBe(0);
+		expect(plain.stdout.toString()).not.toContain("llm-dev");
+		for (const flag of ["--work-options=llm-dev", "--clear-work-options"]) {
+			const refused = await cli("task", "edit", "TASK-7", flag);
+			expect(refused.exitCode).not.toBe(0);
+			expect(refused.stderr.toString()).toContain("unknown option");
 		}
-		expect(await readdir(filesystem.tasksDir)).toHaveLength(1);
-		await expect(readdir(join(root, "backlog", "task-uuid"))).rejects.toHaveProperty("code", "ENOENT");
-		expect(await savedMarkdown(id)).toBe(before);
-		expect(await Bun.file(originalDraft.filePath).text()).toBe(originalDraftText);
+		expect((await request(route, "PUT", { workOptions: [] })).status).toBe(200);
+		expect(
+			(await request(route, "PUT", { expectedRevision: "stale", priority: "high", workOptions: null })).status,
+		).toBe(409);
+		expect(await Bun.file(file).text()).toBe(original);
+		const edit = await request(route, "PUT", { priority: "high", workOptions: "ignored" });
+		expect(edit.status).toBe(200);
+		expect(await edit.json()).not.toHaveProperty("workOptions");
+		const saved = await savedMarkdown("TASK-7");
+		expect(saved.endsWith(`---${body}`)).toBe(true);
+		const { frontmatter } = parseMarkdown(saved);
+		expect(frontmatter).not.toHaveProperty("work_options");
+		expect(frontmatter).toMatchObject({
+			priority: "high",
+			labels: ["llm-qa"],
+			task_analyst: "sample",
+			other: { work_options: "keep" },
+		});
 	});
 
-	it("explicitly removes an unknown-only work options key without touching the rest of the record", async () => {
-		const made = await request("/api/tasks", "POST", {
-			title: "Sample legacy",
-			labels: ["example"],
-			taskAnalyst: "@sample-analyst",
-		});
-		const { id } = (await made.json()) as Task;
-		const card = await filesystem.loadTask(id);
-		if (!card?.filePath) throw new Error("Missing sample card");
-		const original = await savedMarkdown(id);
-		const headerEnd = original.indexOf("\n---\n", 1);
-		expect(headerEnd).toBeGreaterThan(0);
-		const body = "\n\n    indented code\r\n\n";
-		for (const channel of ["api", "cli"]) {
-			await Bun.write(card.filePath, `${original.slice(0, headerEnd)}\nwork_options: [llm-only]\n---${body}`);
-			if (channel === "api") expect((await request(`/api/tasks/${id}`, "PUT", { workOptions: [] })).status).toBe(200);
-			else {
-				const cleared = await $`bun ${CLI_PATH} task edit ${id} --clear-work-options`.cwd(root).quiet().nothrow();
-				expect(cleared.exitCode, cleared.stderr.toString()).toBe(0);
-			}
-			const saved = await savedMarkdown(id);
-			const { updated_date: _updated, ...metadata } = parseMarkdown(saved).frontmatter;
-			const { updated_date: _previous, ...previous } = parseMarkdown(original).frontmatter;
-			expect(metadata).toEqual(previous);
-			expect(saved.slice(saved.indexOf("\n---\n", 1) + 4)).toBe(body);
+	it("ignores legacy options on creation and both draft promotion routes", async () => {
+		for (const method of ["PUT", "POST"]) {
+			const title = `Sample ${method}`;
+			const response = await request("/api/tasks", "POST", { title, status: "Draft", workOptions: false });
+			expect(response.status).toBe(201);
+			const draft = (await response.json()) as Task;
+			expect(draft).not.toHaveProperty("workOptions");
+			const path = (await filesystem.loadDraft(draft.id))?.filePath;
+			if (!path) throw new Error("Missing draft");
+			const text = await Bun.file(path).text();
+			expect(text).not.toContain("work_options:");
+			await Bun.write(path, text.replace("\n---\n", "\nwork_options:\n  - llm-dev\ncustom: keep\n---\n"));
+			const route = method === "PUT" ? `/api/tasks/${draft.id}` : `/api/drafts/${draft.id}/promote`;
+			const promoted = await request(route, method, { status: "To Do", workOptions: [42] });
+			expect(promoted.status).toBe(200);
+			expect(await promoted.json()).not.toHaveProperty("workOptions");
+			const task = (await filesystem.listTasks()).find((item) => item.title === title);
+			if (!task) throw new Error("Missing promoted task");
+			const { frontmatter } = parseMarkdown(await savedMarkdown(task.id));
+			expect(frontmatter).not.toHaveProperty("work_options");
+			expect(frontmatter.custom).toBe("keep");
 		}
 	});
 

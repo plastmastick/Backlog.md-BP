@@ -5,7 +5,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { stdin as input } from "node:process";
 import { createInterface } from "node:readline/promises";
 import * as clack from "@clack/prompts";
-import { Command, InvalidArgumentError, type OptionValues } from "commander";
+import { Command, type OptionValues } from "commander";
 import blessed from "neo-neo-bblessed";
 import { runAdvancedConfigWizard } from "./commands/advanced-config-wizard.ts";
 import { type CompletionInstallResult, installCompletion, registerCompletionCommand } from "./commands/completion.ts";
@@ -465,7 +465,6 @@ function parseMilestoneTaskHandling(value: string | undefined): MilestoneRemoveA
 function hasCreateFieldFlags(options: Record<string, unknown>): boolean {
 	return Boolean(
 		options.description !== undefined ||
-			options.workOptions !== undefined ||
 			options.projectKey !== undefined ||
 			options.desc !== undefined ||
 			options.assignee !== undefined ||
@@ -498,8 +497,6 @@ function hasCreateFieldFlags(options: Record<string, unknown>): boolean {
 function hasEditFieldFlags(options: Record<string, unknown>): boolean {
 	return Boolean(
 		options.title !== undefined ||
-			options.workOptions !== undefined ||
-			options.clearWorkOptions ||
 			options.functionalSummary !== undefined ||
 			options.projectKey !== undefined ||
 			options.description !== undefined ||
@@ -597,15 +594,6 @@ const PER_TASK_ONLY_EDIT_FLAGS: ReadonlyArray<{ option: string; flag: string }> 
 	{ option: "ac", flag: "--ac" },
 	{ option: "dod", flag: "--dod" },
 ];
-
-const WORK_OPTIONS_HELP =
-	"set work options (llm-areview, llm-dev, llm-qa; comma-separated or repeatable; metadata only)";
-
-function collectWorkOptions(value: string, previous: string[] = []): string[] {
-	const options = value.split(",").map((option) => option.trim());
-	if (options.some((option) => !option)) throw new InvalidArgumentError("Expected a non-empty list of work options.");
-	return [...previous, ...options];
-}
 
 function findPerTaskOnlyFlag(options: Record<string, unknown>): string | null {
 	for (const { option, flag } of PER_TASK_ONLY_EDIT_FLAGS) {
@@ -1692,7 +1680,6 @@ addHelpSchema(taskCmd.command("create [title]"), {
 	.option("-s, --status <status>", "set task status")
 	.option("--priority <priority>", "set task priority")
 	.option("--type <type>", "set task type")
-	.option("--work-options <options>", WORK_OPTIONS_HELP, collectWorkOptions)
 	.option(
 		"--project-key <key>",
 		"select a configured board project (required for root tasks if configured; subtasks inherit)",
@@ -1832,7 +1819,6 @@ addHelpSchema(taskCmd.command("create [title]"), {
 			const input: TaskCreateInput = {
 				title: title ?? "",
 				projectKey: options.projectKey,
-				workOptions: parseDelimitedStringList(options.workOptions) as TaskCreateInput["workOptions"],
 				description: options.description || options.desc ? String(options.description || options.desc) : undefined,
 				status: createAsDraft ? "Draft" : options.status ? String(options.status) : undefined,
 				dueDate: typeof options.dueDate === "string" ? options.dueDate : undefined,
@@ -3337,14 +3323,6 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 		editArgs.definitionOfDoneUncheck = uncheckDod;
 	}
 
-	if (options.clearWorkOptions && options.workOptions !== undefined) {
-		console.error(`Use either --work-options or --clear-work-options, not both.\n${NO_CHANGES_APPLIED}`);
-		process.exitCode = 1;
-		return;
-	}
-	const workOptions = options.clearWorkOptions
-		? []
-		: (parseDelimitedStringList(options.workOptions) as TaskUpdateInput["workOptions"]);
 	if (taskIds.length === 1) {
 		let updatedTask: Task;
 		try {
@@ -3353,7 +3331,6 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 				...jiraUpdate,
 				projectKey: options.projectKey,
 				functionalSummary: options.functionalSummary,
-				workOptions,
 			});
 		} catch (error) {
 			console.error(formatTaskEditError(error, existingTask.id, target.label.toLowerCase()));
@@ -3373,7 +3350,6 @@ async function performEdit(target: EditCommandTarget, requestedIds: string[] | u
 			const updated = await target.update(core, task, {
 				...buildTaskUpdateInput(editArgs),
 				...jiraUpdate,
-				workOptions,
 			});
 			console.log(`Updated ${target.label.toLowerCase()} ${updated.id}`);
 		} catch (error) {
@@ -3395,8 +3371,6 @@ function configureEditCommand(cmd: Command) {
 	cmd.configureOutput({ outputError: (text, write) => write(`${text}${NO_CHANGES_APPLIED}\n`) });
 	return cmd
 		.option("--project-key <key>", "assign a configured board project to an unassigned task or draft")
-		.option("--work-options <options>", `${WORK_OPTIONS_HELP}; replaces the list`, collectWorkOptions)
-		.option("--clear-work-options", "remove all work options")
 		.optionsGroup("Core fields:")
 		.option("-t, --title <title>", "set title (renames the Markdown file while keeping the ID)")
 		.option("-d, --description <text>", "replace description")
@@ -3953,7 +3927,6 @@ addHelpSchema(draftCmd.command("create <title>"), {
 })
 	.description("create a new draft")
 	.option("--project-key <key>", "select a configured board project for the draft")
-	.option("--work-options <options>", WORK_OPTIONS_HELP, collectWorkOptions)
 	.option("-d, --description <text>", "draft description")
 	.option("--desc <text>", "alias for --description")
 	.option(
@@ -3971,7 +3944,6 @@ addHelpSchema(draftCmd.command("create <title>"), {
 			const { task, filePath } = await core.createTaskFromInput({
 				title,
 				projectKey: options.projectKey,
-				workOptions: parseDelimitedStringList(options.workOptions) as TaskCreateInput["workOptions"],
 				description: options.description || options.desc ? String(options.description || options.desc) : undefined,
 				status: "Draft",
 				assignee: parseClearableStringList(options.assignee),
@@ -4079,20 +4051,12 @@ addHelpSchema(draftCmd.command("promote <taskId>"), {
 })
 	.description("promote draft to task")
 	.option("--project-key <key>", "select a configured board project if the draft has none")
-	.option("--work-options <options>", `${WORK_OPTIONS_HELP}; replaces the list`, collectWorkOptions)
 	.action(async (taskId: string, options) => {
 		const cwd = await requireProjectRoot();
 		const core = new Core(cwd);
 		try {
 			// Same as archive: the argument selects the file, so it must not be re-resolved by ID.
-			if (
-				await core.promoteDraft(
-					taskId,
-					undefined,
-					options.projectKey,
-					parseDelimitedStringList(options.workOptions) as TaskCreateInput["workOptions"],
-				)
-			) {
+			if (await core.promoteDraft(taskId, undefined, options.projectKey)) {
 				console.log(`Promoted draft ${normalizeId(taskId, DRAFT_PREFIX)}`);
 			} else {
 				console.error(`Draft ${taskId} not found.`);

@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readdir, readFile, realpath, rmdir } from "node:fs/prom
 import { basename, dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { FileSystem } from "../file-system/operations.ts";
+import { stripRetiredTaskMetadata } from "../markdown/frontmatter.ts";
 import { parseMarkdown } from "../markdown/parser.ts";
 import { buildGlobPattern, extractIdFromFilename } from "../utils/prefix-config.ts";
 import { legacyTaskGeneration, preserveTaskGeneration } from "../utils/task-generation.ts";
@@ -230,7 +231,7 @@ function insertProjectKey(text: string, projectKey: string, path: string): strin
 	) {
 		throw new Error(`Cannot insert project_key without changing other metadata in ${path}.`);
 	}
-	return updated;
+	return stripRetiredTaskMetadata(updated);
 }
 
 async function prepareProjectPlan(root: string, filesystem: FileSystem, plan: ReadonlyMap<string, string>) {
