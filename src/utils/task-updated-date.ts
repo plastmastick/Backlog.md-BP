@@ -1,14 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
 import { CST, isMap, isNode, isScalar, parseDocument } from "yaml";
-import { FrontmatterReferenceError, parseFrontmatter, preprocessFrontmatter } from "../markdown/frontmatter.ts";
+import {
+	FrontmatterReferenceError,
+	parseFrontmatter,
+	preprocessFrontmatter,
+	stripRetiredTaskMetadata,
+} from "../markdown/frontmatter.ts";
 import { normalizeStoredTimestamp } from "./utc-timestamp.ts";
 
 function readFields(source: string): Record<string, unknown> {
 	return parseFrontmatter(`---\n${preprocessFrontmatter(source)}---`, ["created_date", "updated_date"]).data;
 }
 
-/** Stamp a raw editor save without rewriting unrelated YAML, Markdown or line endings. */
-export function upsertTaskUpdatedDate(content: string, updatedDate: string): string {
+/** Stamp a raw editor save and retire obsolete metadata without rewriting unrelated fields. */
+export function prepareTaskEditorSave(content: string, updatedDate: string): string {
 	const opening = /^\uFEFF?---[ \t]*(?:yaml[ \t]*)?(\r?\n)/.exec(content);
 	if (!opening || !updatedDate) return content;
 	const closing = content.indexOf("\n---", opening[0].length - 1);
@@ -72,7 +77,8 @@ export function upsertTaskUpdatedDate(content: string, updatedDate: string): str
 	}
 	try {
 		if (isDeepStrictEqual(readFields(updated), { ...original, ...updates })) {
-			return opening[0] + updated + content.slice(closing + 1);
+			const stamped = opening[0] + updated + content.slice(closing + 1);
+			return Object.hasOwn(original, "work_options") ? stripRetiredTaskMetadata(stamped) : stamped;
 		}
 	} catch {
 		// An edit must not invalidate a reference or change the value of other metadata.

@@ -291,6 +291,38 @@ describe("BacklogServer task roles", () => {
 		});
 	});
 
+	it.each(["To Do", "Draft"])("cleans retired metadata only after a TUI edit of %s", async (status) => {
+		const core = server.standaloneProject?.core;
+		if (!core) throw new Error("Missing project");
+		const response = await request("/api/tasks", "POST", { title: "Sample editor", status });
+		const { id } = (await response.json()) as Task;
+		const task = status === "Draft" ? await filesystem.loadDraft(id) : await filesystem.loadTask(id);
+		if (!task?.filePath) throw new Error("Missing editor fixture");
+		const file = Bun.file(task.filePath);
+		const extra = '"work_options":\n  - obsolete\ncustom:\n  work_options: keep';
+		const original = (await file.text()).replace("\n---\n", `\n${extra}\n---\n`);
+		await Bun.write(task.filePath, original);
+		const editor = spyOn(core, "openEditor").mockResolvedValue(true);
+		const edit = () => core.editTaskInTui(id, {} as Parameters<typeof core.editTaskInTui>[1], task);
+		try {
+			expect((await edit()).changed).toBe(false);
+			expect(await file.text()).toBe(original);
+			editor.mockImplementationOnce(async (path) => {
+				await Bun.write(path, `${original}\nwork_options: body\n`);
+				return true;
+			});
+			expect((await edit()).changed).toBe(true);
+			const saved = await file.text();
+			const { frontmatter } = parseMarkdown(saved);
+			expect(frontmatter).not.toHaveProperty("work_options");
+			expect(frontmatter).toMatchObject({ id, status, custom: { work_options: "keep" } });
+			expect(frontmatter.updated_date).toBeTruthy();
+			expect(saved.endsWith("\nwork_options: body\n")).toBe(true);
+		} finally {
+			editor.mockRestore();
+		}
+	});
+
 	it("ignores legacy options on creation and both draft promotion routes", async () => {
 		for (const method of ["PUT", "POST"]) {
 			const title = `Sample ${method}`;

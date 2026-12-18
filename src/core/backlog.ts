@@ -128,7 +128,7 @@ import { applyTaskFilters, createTaskSearchIndex } from "../utils/task-search.ts
 import { sortByOrdinal } from "../utils/task-sorting.ts";
 import { attachSubtaskSummaries, findDirectSubtasks } from "../utils/task-subtasks.ts";
 import { formatValidTaskTypeValues, resolveTaskTypeValue } from "../utils/task-type-config.ts";
-import { upsertTaskUpdatedDate } from "../utils/task-updated-date.ts";
+import { prepareTaskEditorSave } from "../utils/task-updated-date.ts";
 import { isTerminalStatus } from "../utils/terminal-status.ts";
 import { formatUtcTimestamp, normalizeStoredTimestamp, parseStoredUtcDate } from "../utils/utc-timestamp.ts";
 import { moveWithoutReplacing } from "./archived-task-move.ts";
@@ -6112,7 +6112,7 @@ export class Core {
 					if (currentOnDisk !== afterContent) {
 						throw newTaskLockError(canonicalId);
 					}
-					await Bun.write(filePath, upsertTaskUpdatedDate(afterContent, now));
+					await Bun.write(filePath, prepareTaskEditorSave(afterContent, now));
 					const validated = await this.fs.draftReferenceFromPath(filePath);
 					return { changed: true, task: validated.task };
 				});
@@ -6127,7 +6127,7 @@ export class Core {
 			}
 		}
 
-		await Bun.write(filePath, upsertTaskUpdatedDate(afterContent, now));
+		await Bun.write(filePath, prepareTaskEditorSave(afterContent, now));
 
 		const outcome = await reloadTaskAfterEdit(taskFilePath);
 		if ("failure" in outcome) {
