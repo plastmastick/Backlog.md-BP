@@ -464,6 +464,8 @@ export const ru = {
 	"tasks.assigneeChipValue": "Исполнитель: {value}",
 	"tasks.quickLabelFilter": "Быстрый фильтр по ярлыку",
 	"tasks.addLabelFilter": "+ Ярлык",
+	"tasks.addProjectFilter": "+ Проект",
+	"tasks.quickProjectFilter": "Быстрый фильтр по проекту",
 	"tasks.labelChipValue": "Ярлык: {value}",
 	"tasks.failedToLoad": "Не удалось загрузить задачи",
 	"tasks.loadingTasks": "Загрузка задач…",

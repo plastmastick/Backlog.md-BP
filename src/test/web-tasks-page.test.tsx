@@ -83,6 +83,7 @@ interface PageOptions {
 	tasks?: Task[];
 	statuses?: string[];
 	priorities?: string[];
+	availableLabels?: string[];
 	types?: string[];
 	isLoading?: boolean;
 	loadError?: Error;
@@ -126,7 +127,7 @@ const renderTaskRoutes = (options: PageOptions) => {
 			tasks={options.tasks ?? TASKS}
 			statuses={options.statuses ?? STATUSES}
 			boardStatusGroups={options.config?.boardStatusGroups}
-			availableLabels={["Bug", "docs", "enhancement"]}
+			availableLabels={options.availableLabels ?? ["Bug", "docs", "enhancement"]}
 			milestones={MILESTONES.map((milestone) => milestone.id)}
 			milestoneEntities={MILESTONES}
 			archivedMilestones={[]}
@@ -853,6 +854,97 @@ describe("Standalone board project filter", () => {
 		return trigger;
 	};
 	const projectSelector = '[role="combobox"][aria-label="Filter by project"]';
+	const quickSelector = '[role="combobox"][aria-label="Quick project filter"]';
+
+	describe("Quick project filter", () => {
+		const match = createTask({ projectKey: "Alpha", priority: "high", assignee: ["@sample"], labels: ["web"] });
+		const cards = [
+			{ ...match, id: "TASK-401", title: "Landing page" },
+			{ ...match, id: "TASK-402", title: "Footer", priority: "low" as const },
+			{ ...match, id: "TASK-403", title: "Header", assignee: ["@other"] },
+			{ ...match, id: "TASK-404", title: "Guide", labels: ["docs"] },
+			{ ...match, id: "TASK-405", title: "Dashboard", projectKey: "beta" },
+			createTask({ id: "TASK-406", title: "Notes" }),
+		];
+		const options = { config, tasks: cards };
+		const quick = (container: HTMLElement) => select(container, "Quick project filter");
+		const panel = (container: HTMLElement) => select(container, "Filter by project");
+
+		it.each([true, false])("ends the quick row with the panel catalog (labels: %s)", async (withLabels) => {
+			const container = renderPage("/board", {
+				config,
+				availableLabels: [],
+				tasks: withLabels ? cards : cards.map((task) => ({ ...task, labels: [] })),
+			});
+			const chips = Array.from(container.querySelectorAll('[role="combobox"][aria-label^="Quick "]'));
+			expect(chips.at(-2)).toBe(select(container, withLabels ? "Quick label filter" : "Quick assignee filter"));
+			expect(chips.at(-1)).toBe(quick(container));
+			expect(quick(container).textContent).toBe("+ Project");
+			const choices = readComboboxChoices(quick(container));
+			await click(filterButton(container));
+			expect(container.querySelector(quickSelector)).toBeNull();
+			expect(choices).toEqual(readComboboxChoices(panel(container)));
+		});
+
+		it("restores the quick choice on reload and reflects a replacement from the panel", async () => {
+			const board = renderPage("/board", options);
+			await setSelectValue(quick(board), "Alpha");
+			expect(search().getAll("project")).toEqual(["Alpha"]);
+			expect(quick(board).textContent).toBe("Sample Alpha (ALP)");
+			const alpha = ["ALP-401", "ALP-402", "ALP-403", "ALP-404"];
+			expect(boardTaskIds(board).sort()).toEqual(alpha);
+			const address = window.location.pathname + window.location.search;
+			act(() => activeRoot?.unmount());
+			const restored = renderPage(address, options);
+			expect(comboboxValue(quick(restored))).toBe("Alpha");
+			await click(filterButton(restored));
+			expect(comboboxValue(panel(restored))).toBe("Alpha");
+			expect(boardTaskIds(restored).sort()).toEqual(alpha);
+			await setSelectValue(panel(restored), "beta");
+			await click(filterButton(restored));
+			expect(quick(restored).textContent).toBe("Sample Beta (BET)");
+			expect(search().getAll("project")).toEqual(["beta"]);
+			expect(boardTaskIds(restored)).toEqual(["BET-405"]);
+		});
+
+		it("keeps an empty project selectable and synchronizes All in both directions", async () => {
+			const board = renderPage("/board?project=beta", options);
+			const expectAll = () => {
+				expect(search().has("project")).toBe(false);
+				expect(quick(board).textContent).toBe("+ Project");
+				expect(boardTaskIds(board).sort()).toEqual(["ALP-401", "ALP-402", "ALP-403", "ALP-404", "BET-405", "TASK-406"]);
+			};
+			await setSelectValue(quick(board), "empty");
+			expect(boardTaskIds(board)).toEqual([]);
+			expect(search().getAll("project")).toEqual(["empty"]);
+			expect(quick(board).textContent).toBe("Sample Empty (EMP)");
+			await click(filterButton(board));
+			expect(comboboxValue(panel(board))).toBe("empty");
+			await setSelectValue(panel(board), "");
+			await click(filterButton(board));
+			expectAll();
+			await click(filterButton(board));
+			expect(comboboxValue(panel(board))).toBe("");
+			await setSelectValue(panel(board), "Alpha");
+			await click(filterButton(board));
+			expect(comboboxValue(quick(board))).toBe("Alpha");
+			await setSelectValue(quick(board), "");
+			expectAll();
+			await click(filterButton(board));
+			expect(comboboxValue(panel(board))).toBe("");
+		});
+
+		it("intersects project with priority, assignee and label and clears only project", async () => {
+			const query = "?priority=high&assignee=%40sample&label=web";
+			const board = renderPage(`/board${query}`, options);
+			await setSelectValue(quick(board), "Alpha");
+			expect(boardTaskIds(board)).toEqual(["ALP-401"]);
+			expect(window.location.search).toBe(`${query}&project=Alpha`);
+			await setSelectValue(quick(board), "");
+			expect(window.location.search).toBe(query);
+			expect(boardTaskIds(board).sort()).toEqual(["ALP-401", "BET-405"]);
+		});
+	});
 
 	it("selects and switches exact catalog keys, intersects with search and other filters, and clears only project with All", async () => {
 		const request = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Filtering must not send requests"));
@@ -969,6 +1061,7 @@ describe("Standalone board project filter", () => {
 
 	it("restores a bookmarked project and shows a clearable empty result even on a board without tasks", async () => {
 		const container = renderPage("/board?project=Alpha", { config, tasks: [] });
+		expect(container.querySelector(quickSelector)).toBeNull();
 		expect(container.textContent).toContain("No tasks match these filters");
 		await click(filterButton(container));
 		expect(comboboxValue(select(container, "Filter by project"))).toBe("Alpha");
@@ -984,6 +1077,7 @@ describe("Standalone board project filter", () => {
 			const container = renderPage("/board?project=Alpha&priority=high&view=compact", {
 				config: { ...config, boardProjects: catalog === "empty" ? [] : undefined },
 			});
+			expect(container.querySelector(quickSelector)).toBeNull();
 			await click(filterButton(container));
 			expect(container.querySelector(projectSelector)).toBeNull();
 			expect(window.location.search).toBe("?priority=high&view=compact");
@@ -993,7 +1087,8 @@ describe("Standalone board project filter", () => {
 
 	it("waits through loading and errors before canonicalizing an unknown key", () => {
 		const query = "?project=alpha&lane=milestone&view=compact";
-		const container = renderPage(`/board${query}`, { isLoading: true, tasks: [] });
+		const container = renderPage(`/board${query}`, { config, isLoading: true, tasks });
+		expect(container.querySelector(quickSelector)).toBeNull();
 		expect(window.location.search).toBe(query);
 		renderTaskRoutes({ loadError: new Error("Unavailable sample"), tasks: [] });
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Unavailable sample");
@@ -1033,6 +1128,7 @@ describe("Standalone board project filter", () => {
 			expect(scope === "list" ? await listedTaskIds(container) : boardTaskIds(container)).toHaveLength(2);
 			expect(filterButton(container).textContent).toBe("Filter1 active");
 			expect(window.location.search).toBe(query);
+			expect(container.querySelector(quickSelector)).toBeNull();
 			await click(filterButton(container));
 			expect(container.querySelector(projectSelector)).toBeNull();
 			await click(button(container, "Clear filters"));
