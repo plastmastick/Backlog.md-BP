@@ -105,10 +105,15 @@ describe("Board project HTTP contract", () => {
 			expect(invalid.status).toBe(400);
 		}
 		await expect(readdir(queue)).rejects.toHaveProperty("code", "ENOENT");
-		const valid = await request("/api/uuid-tasks", "POST", { title: "Queued root", projectKey: alpha.key });
+		const valid = await request("/api/uuid-tasks", "POST", {
+			title: "Queued root",
+			projectKey: alpha.key,
+			workOptions: { obsolete: true },
+		});
 		expect(valid.status).toBe(201);
 		const { path, id } = (await valid.json()) as { path: string; id: string };
 		const queued = await Bun.file(join(root, path)).text();
+		expect(queued).not.toContain("work_options:");
 		expect(parseTask(queued)).toMatchObject({ id, projectKey: alpha.key });
 		const numberedId = "TASK-123";
 		const published = replaceUuidTaskId(queued, id, numberedId);

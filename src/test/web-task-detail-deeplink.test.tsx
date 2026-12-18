@@ -976,76 +976,13 @@ describe("task detail routes", () => {
 		}
 	});
 
-	it("reloads work options in preview after a revision conflict without retrying the write", async () => {
-		const task: Task = { ...tasks[0]!, id: "BACK-303", title: "Sample options", revision: "options-initial", workOptions: ["llm-dev"] };
-		tasks.push(task);
+	it("omits retired controls even for a stale task response", async () => {
+		const legacy = { ...tasks[0]!, id: "BACK-303", workOptions: ["llm-dev"] };
+		tasks.push(legacy);
 		try {
-			const container = await renderApp(`/tasks/${task.id}`);
-			const page = () => taskPageOf(container)!;
-			const choices = () => [...page().querySelectorAll<HTMLInputElement>('fieldset[aria-label="Work options"] input')];
-			const selected = () => choices().map((input) => input.checked);
-			const operation = new FetchOperation("work options conflict", [{ label: "write", match: (url, init) =>
-				url.pathname === `/api/tasks/${task.id}` && init?.method === "PUT", manual: true }]);
-			await click(choices()[0]!);
-			await act(async () => {
-				operation.respond("write", json({ error: "Task changed", code: "TASK_CHANGED" }, 409));
-				await operation.settle("write");
-			});
-			operation.finish();
-			expect(selected()).toEqual([false, true, false]);
-			expect(choices().every((input) => input.matches(":disabled"))).toBe(true);
-			const alert = page().querySelector('[role="alert"]');
-			expect(alert?.textContent).toContain("The card changed before it could be saved");
-			const reload = alert?.querySelector("button");
-			if (!reload) throw new Error("Missing reload action");
-			Object.assign(task, { revision: "options-reloaded", workOptions: ["llm-qa"] });
-			await click(reload, [expectFetch("reload task", `/api/task/${task.id}`)]);
-			expect(selected()).toEqual([false, false, true]);
-			expect(page().querySelector('[role="alert"]')).toBeNull();
-			expect([...page().querySelectorAll("button")].some((button) => button.textContent?.trim() === "Edit")).toBe(true);
-		} finally {
-			tasks.pop();
-		}
-	});
-
-	it("shows only saved work options and leaves the previous selection after a failed write", async () => {
-		const task: Task = { ...tasks[0]!, id: "BACK-303", title: "Sample options", revision: "options-initial", workOptions: ["llm-areview"] };
-		tasks.push(task);
-		try {
-			const container = await renderApp(`/tasks/${task.id}`);
-			const choices = () => Array.from(taskPageOf(container)!.querySelectorAll<HTMLInputElement>('fieldset[aria-label="Work options"] input[type="checkbox"]'));
-			const selected = () => choices().map((input) => input.checked);
-			expect(selected()).toEqual([true, false, false]);
-			const change = async (option: number, workOptions: Task["workOptions"], success: boolean, lockWarning?: string) => {
-				const operation = new FetchOperation("work options update", [{
-					label: "options", match: (url, init) => url.pathname === `/api/tasks/${task.id}` && init?.method === "PUT", manual: true,
-				}]);
-				const before = selected();
-				await click(choices()[option]!);
-				expect(JSON.parse(String(operation.calls[0]?.init?.body))).toEqual({ workOptions, expectedRevision: task.revision });
-				expect(selected()).toEqual(before);
-				await act(async () => {
-					if (success) {
-						Object.assign(task, { workOptions, revision: `${task.revision}-next` });
-						operation.respond("options", json({ ...task, lockWarning }));
-					} else {
-						operation.respond("options", Response.json({ error: "Sample write refused" }, { status: 400 }));
-					}
-					await operation.settle("options");
-				});
-				operation.finish();
-				expect(operation.calls.filter(({ init }) => init?.method === "PUT")).toHaveLength(1);
-			};
-			const warning = "Sample edit saved; lock could not be released.";
-			await change(1, ["llm-areview", "llm-dev"], true, warning);
-			expect(selected()).toEqual([true, true, false]);
-			expect(taskPageOf(container)?.querySelector('[role="status"]')?.textContent).toContain(warning);
-			await change(2, ["llm-areview", "llm-dev", "llm-qa"], false);
-			expect(selected()).toEqual([true, true, false]);
-			expect(taskPageOf(container)?.querySelector('[role="alert"]')?.textContent).toContain("Sample write refused");
-			await change(0, ["llm-dev"], true);
-			await change(1, [], true);
-			expect(selected()).toEqual([false, false, false]);
+			const page = taskPageOf(await renderApp(`/tasks/${legacy.id}`));
+			expect(page).toBeTruthy();
+			expect(page!.textContent).not.toMatch(/Work options|Опции работы|llm-dev/i);
 		} finally {
 			tasks.pop();
 		}

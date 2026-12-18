@@ -2,7 +2,6 @@ import PropertySelect from "./PropertySelect";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   isWorkingCopyTask,
-  TASK_WORK_OPTIONS,
   type AcceptanceCriterion,
   type LinkedDecisionSummary,
   type Milestone,
@@ -10,7 +9,6 @@ import {
   type TaskComment,
   type TaskDecisionNotice,
   type TaskRoles,
-  type TaskWorkOption,
 } from "../../types";
 import { evaluateTaskGoverningDecisions, normalizeDecisionReferenceInput } from "../../core/record-links";
 import { type TaskDetail, taskDependencyGraph, taskReadiness } from "../../core/task-detail";
@@ -270,8 +268,6 @@ export default function TaskDetails({
   const isOpenDraft = task ? isDraftTaskRecord(task, isDraftMode) : Boolean(isDraftMode);
   const boardProjects = useBoardProjects();
   const [projectKey, setProjectKey] = useState("");
-  const [createWorkOptions, setCreateWorkOptions] = useState<TaskWorkOption[]>([]);
-  const workOptions = isCreateMode ? createWorkOptions : task?.workOptions ?? [];
   const taskIdLabel = useBoardTaskLabel(task ?? { id: "" }, isOpenDraft);
   const recordIdentity = [task?.id, task?.source, task?.branch, isOpenDraft ? "draft" : "task"].join("\0");
   const recordIdentityRef = useRef(recordIdentity);
@@ -334,7 +330,6 @@ export default function TaskDetails({
   const updateQueueRef = useRef<Promise<void>>(Promise.resolve());
   const saveInFlightRef = useRef(false);
   const [newVersionAvailable, setNewVersionAvailable] = useState(false);
-  const [workOptionsConflict, setWorkOptionsConflict] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingUpdates, setPendingUpdates] = useState({ identity: recordIdentity, count: 0 });
   const pendingOwner = `${recordIdentity}\0${editSessionRef.current}`;
@@ -480,7 +475,6 @@ export default function TaskDetails({
     formBaselineRef.current = next;
     formRevisionRef.current = revision;
     setNewVersionAvailable(false);
-    setWorkOptionsConflict(false);
     setError(null);
   }, [setError]);
 
@@ -514,7 +508,6 @@ export default function TaskDetails({
     } catch (error) {
       if (recordIdentityRef.current === identity && editSessionRef.current === session && isTaskChangedError(error)) {
         setNewVersionAvailable(true);
-        if (updates.workOptions !== undefined) setWorkOptionsConflict(true);
       }
       throw error;
     } finally {
@@ -723,7 +716,6 @@ export default function TaskDetails({
     isCreateMode &&
     (title.trim() !== "" ||
       projectKey !== "" ||
-      createWorkOptions.length > 0 ||
       taskType.trim() !== "" ||
       priority.trim() !== "" ||
       milestone.trim() !== "" ||
@@ -1002,7 +994,6 @@ export default function TaskDetails({
       if (isCreateMode) {
         taskData.type = taskType;
         if (projectKey) taskData.projectKey = projectKey;
-        if (createWorkOptions.length) taskData.workOptions = createWorkOptions;
         if (decisions.length > 0) taskData.decisions = decisions;
         if (references.length > 0) taskData.references = references;
         if (modifiedFiles.length > 0) taskData.modifiedFiles = modifiedFiles;
@@ -1122,7 +1113,6 @@ export default function TaskDetails({
         await persistTaskUpdates(updates);
         if (onSaved) await onSaved();
       } catch (err) {
-        if (updates.workOptions !== undefined && isTaskChangedError(err)) return;
         console.error("Failed to update task metadata", err);
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -1916,26 +1906,6 @@ export default function TaskDetails({
               )}
             </PropertyRow>
           )}
-          {(canChangeProperties || workOptions.length > 0) && (
-            <PropertyRow label={t("workOptions.title")}>
-              {canChangeProperties ? (
-                <fieldset aria-label={t("workOptions.title")} disabled={saving || hasPendingUpdates || newVersionAvailable || refreshing} className="space-y-1">
-                  {TASK_WORK_OPTIONS.map((option) => (
-                    <label key={option} className="flex items-start gap-2 text-sm">
-                      <input type="checkbox" className="mt-0.5" checked={workOptions.includes(option)} onChange={(event) => {
-                        const next = event.target.checked ? [...workOptions, option] : workOptions.filter((value) => value !== option);
-                        if (isCreateMode) setCreateWorkOptions(next);
-                        else void handleInlineMetaUpdate({ workOptions: next });
-                      }} />
-                      <span>{t(`workOptions.${option}`)}</span>
-                    </label>
-                  ))}
-                </fieldset>
-              ) : (
-                <PropertyText value={workOptions.map((option) => t(`workOptions.${option}`)).join(", ")} />
-              )}
-            </PropertyRow>
-          )}
           <PropertyRow label={t("common.status")}>
             {canChangeProperties && !isOpenDraft ? (
               <PropertySelect
@@ -2257,16 +2227,16 @@ export default function TaskDetails({
         );
       })}
       {demoting && <p role="status" className="text-sm text-ink-2">{t("taskDetails.movingToDrafts")}</p>}
-      {newVersionAvailable && (mode === "edit" || (mode === "preview" && workOptionsConflict)) && (
+      {newVersionAvailable && mode === "edit" && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-control bg-you-bg px-3 py-2.5 text-sm text-you">
-          <span>{t(mode === "edit" ? "taskDetails.newerVersion" : "workOptions.conflict")}</span>
+          <span>{t("taskDetails.newerVersion")}</span>
           <button
             type="button"
             onClick={() => void handleRefreshTask()}
             disabled={refreshing}
             className="rounded-control border border-you px-3 py-1.5 font-medium transition-opacity duration-200 hover:opacity-80 focus-ring disabled:opacity-50"
           >
-            {refreshing ? t("taskDetails.refreshing") : t(mode === "edit" ? "taskDetails.refreshAndDiscard" : "workOptions.reload")}
+            {refreshing ? t("taskDetails.refreshing") : t("taskDetails.refreshAndDiscard")}
           </button>
         </div>
       )}

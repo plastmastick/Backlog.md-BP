@@ -42,7 +42,6 @@ import { canonicalTaskId, isValidTaskId } from "../utils/task-id.ts";
 import { isAmbiguousTaskIdError, LOCAL_TASK_LOOKUP_HINT, taskNotFoundMessage } from "../utils/task-path.ts";
 import { TaskChangedError } from "../utils/task-revision.ts";
 import { InvalidTaskRoleError, TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
-import { InvalidTaskWorkOptionsError } from "../utils/task-work-options.ts";
 import { type BoardSyncResult, BoardSyncWorker } from "./board-sync.ts";
 import { openInEditor, projectFileErrorResponse, readMovedState } from "./record-responses.ts";
 import { BrowserRecords } from "./record-routes.ts";
@@ -875,7 +874,6 @@ export class BrowserProject {
 				return invalid(error.message, { field: error.field });
 			}
 			if (error instanceof TaskProjectError) return invalid(error.message, { field: "projectKey" });
-			if (error instanceof InvalidTaskWorkOptionsError) return invalid(error.message, { field: "workOptions" });
 			if (uuid && error instanceof UuidTaskWriteError) {
 				return uuidTaskError(500, "uuid_write_failed", "Could not save the UUID task in the local queue.");
 			}
@@ -959,9 +957,6 @@ export class BrowserProject {
 			}
 			if (error instanceof TaskProjectError) {
 				return Response.json({ error: error.message, field: "projectKey" }, { status: 400 });
-			}
-			if (error instanceof InvalidTaskWorkOptionsError) {
-				return Response.json({ error: error.message, field: "workOptions" }, { status: 400 });
 			}
 			const message = formatErrorForWeb(error instanceof Error ? error.message : "Failed to update task");
 			// Editing a task into the Draft status demotes it, so the same "already moved" report the
@@ -1278,12 +1273,7 @@ export class BrowserProject {
 		const normalized = normalizeTaskUpdatePayload(payload);
 		if (!normalized.ok) return Response.json({ error: normalized.error }, { status: 400 });
 		try {
-			const success = await this.core.promoteDraft(
-				draftId,
-				undefined,
-				normalized.input.projectKey,
-				normalized.input.workOptions,
-			);
+			const success = await this.core.promoteDraft(draftId, undefined, normalized.input.projectKey);
 			if (!success) {
 				return Response.json({ error: "Draft not found" }, { status: 404 });
 			}
@@ -1291,9 +1281,6 @@ export class BrowserProject {
 		} catch (error) {
 			if (error instanceof TaskProjectError) {
 				return Response.json({ error: error.message, field: "projectKey" }, { status: 400 });
-			}
-			if (error instanceof InvalidTaskWorkOptionsError) {
-				return Response.json({ error: error.message, field: "workOptions" }, { status: 400 });
 			}
 			console.error("Error promoting draft:", error);
 			if (isCreateLockError(error) || isAmbiguousIdError(error) || isTaskLockError(error)) {

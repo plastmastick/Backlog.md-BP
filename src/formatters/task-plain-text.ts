@@ -99,7 +99,6 @@ function formatPrimaryMetadataLine(task: TaskDetail): string {
 	const parts = [
 		`Status: ${formatStatusWithIcon(task.status, task.dependencyGraph.nodes[0]?.completed)}${task.source === "archived" ? " (archived)" : ""}`,
 	];
-	if (task.workOptions?.length) parts.push(`Work options: ${task.workOptions.join(", ")}`);
 	const priorityLabel = formatPriority(task.priority);
 	if (priorityLabel) {
 		parts.push(`Priority: ${priorityLabel}`);

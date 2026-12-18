@@ -14,7 +14,7 @@ import {
 } from "../file-system/operations.ts";
 import { type GitBranchTip, type GitIndexEntry, GitOperations } from "../git/operations.ts";
 import { FrontmatterReferenceError } from "../markdown/frontmatter.ts";
-import { parseDecision, parseDocument, parseMarkdown, parseTask } from "../markdown/parser.ts";
+import { parseDecision, parseDocument, parseTask } from "../markdown/parser.ts";
 import { serializeDecision } from "../markdown/serializer.ts";
 import {
 	assertSectionInputHasNoMarkerLines,
@@ -129,7 +129,6 @@ import { sortByOrdinal } from "../utils/task-sorting.ts";
 import { attachSubtaskSummaries, findDirectSubtasks } from "../utils/task-subtasks.ts";
 import { formatValidTaskTypeValues, resolveTaskTypeValue } from "../utils/task-type-config.ts";
 import { upsertTaskUpdatedDate } from "../utils/task-updated-date.ts";
-import { normalizeTaskWorkOptions } from "../utils/task-work-options.ts";
 import { isTerminalStatus } from "../utils/terminal-status.ts";
 import { formatUtcTimestamp, normalizeStoredTimestamp, parseStoredUtcDate } from "../utils/utc-timestamp.ts";
 import { moveWithoutReplacing } from "./archived-task-move.ts";
@@ -343,7 +342,6 @@ function buildUpdatedDateComparableTask(task: Task): Record<string, unknown> {
 		id: task.id,
 		title: task.title,
 		projectKey: task.projectKey,
-		workOptions: task.workOptions,
 		status: task.status,
 		assignee: task.assignee ?? [],
 		reporter: task.reporter,
@@ -2450,7 +2448,6 @@ export class Core {
 		}
 		assertSectionInputsSafe(input);
 		const roles = normalizeTaskRoles(input);
-		const workOptions = normalizeTaskWorkOptions(input.workOptions);
 
 		const requestedStatus = input.status?.trim();
 		const isDraft = requestedStatus?.toLowerCase() === "draft";
@@ -2517,7 +2514,6 @@ export class Core {
 				assignee: resolvedAssignees,
 				...roles,
 				labels: normalizedLabels,
-				...(workOptions?.length && { workOptions }),
 				dependencies: normalizedDependencies,
 				references: normalizedReferences,
 				documentation: normalizedDocumentation,
@@ -2770,20 +2766,6 @@ export class Core {
 		}
 		const roles = normalizeTaskRoles(input);
 		let mutated = false;
-		const workOptions = normalizeTaskWorkOptions(input.workOptions);
-		// An explicit clear also removes legacy keys which have no recognized values in the model.
-		const clearsLegacyWorkOptions =
-			workOptions?.length === 0 &&
-			!task.workOptions?.length &&
-			task.filePath &&
-			Object.hasOwn(parseMarkdown(await this.fs.readProjectFileText(task.filePath)).frontmatter, "work_options");
-		if (
-			workOptions !== undefined &&
-			(clearsLegacyWorkOptions || !stringArraysEqual(task.workOptions ?? [], workOptions))
-		) {
-			task.workOptions = workOptions.length ? workOptions : undefined;
-			mutated = true;
-		}
 		if (input.projectKey !== undefined && task.projectKey !== input.projectKey) {
 			if (task.projectKey !== undefined) throw new TaskProjectError("An assigned board project cannot be changed.");
 			await this.requireProjectForPublication(task, input.projectKey);
@@ -4907,13 +4889,7 @@ export class Core {
 		});
 	}
 
-	async promoteDraft(
-		draftId: string,
-		autoCommit?: boolean,
-		projectKey?: string,
-		workOptions?: TaskCreateInput["workOptions"],
-	): Promise<boolean> {
-		const replacement = normalizeTaskWorkOptions(workOptions);
+	async promoteDraft(draftId: string, autoCommit?: boolean, projectKey?: string): Promise<boolean> {
 		// Whole-file operation: filename binding decides which file is promoted, so resolution
 		// goes through the file resolver and frontmatter equivalence is not required.
 		const sourcePath = await this.fs.resolveDraftFilePath(draftId);
@@ -4945,7 +4921,6 @@ export class Core {
 
 				const promotedTask: Task = {
 					...draft,
-					...(replacement !== undefined && { workOptions: replacement.length ? replacement : undefined }),
 					id: newTaskId,
 					status: promotedStatus,
 					// The path must be cleared so the save writes a new file. Left set, the save would take

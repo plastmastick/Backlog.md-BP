@@ -69,15 +69,6 @@ const taskHistory = {
 	"taskHistory.change": "{from} → {to}",
 };
 
-const workOptions = {
-	"workOptions.title": "Work options",
-	"workOptions.conflict": "The card changed before it could be saved. Reload it to see the latest saved values.",
-	"workOptions.reload": "Reload card",
-	"workOptions.llm-areview": "LLM assistance with review material",
-	"workOptions.llm-dev": "LLM assistance with development",
-	"workOptions.llm-qa": "LLM assistance with independent QA",
-};
-
 const boardMetadata = {
 	"boardMetadata.colors": "Task type colors",
 	"boardMetadata.colorHelp": "Optional badge background colors in #RRGGBB format.",
@@ -286,7 +277,6 @@ export const en = {
 	...stageDurations,
 	...tracker,
 	...taskHistory,
-	...workOptions,
 	...boardMetadata,
 	"language.label": "Language",
 	"language.auto": "Auto (Browser)",
@@ -1096,7 +1086,6 @@ type ForkTranslationKey =
 	| keyof typeof stageDurations
 	| keyof typeof tracker
 	| keyof typeof taskHistory
-	| keyof typeof workOptions
 	| keyof typeof boardMetadata
 	| keyof typeof liveBoard
 	| "board.manualOrder";

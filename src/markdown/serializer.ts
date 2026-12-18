@@ -3,7 +3,6 @@ import type { AcceptanceCriterion, Decision, Document, Task } from "../types/ind
 import { normalizeAssignee } from "../utils/assignee.ts";
 import { formatSourceQuestion } from "../utils/decision-source-question.ts";
 import { TASK_ROLE_FIELDS } from "../utils/task-roles.ts";
-import { readTaskWorkOptions } from "../utils/task-work-options.ts";
 import { stringifyFrontmatter, updateDecisionFrontmatter } from "./frontmatter.ts";
 import { parseDecision } from "./parser.ts";
 import {
@@ -67,7 +66,6 @@ export function serializeTask(
 	} = {},
 ): string {
 	normalizeAssignee(task);
-	const workOptions = readTaskWorkOptions(task.workOptions);
 	const statusHistory = clearStatusHistory
 		? undefined
 		: task.statusHistory?.map(({ status, enteredAt, initial }) => ({ status, entered_at: enteredAt, initial }));
@@ -84,7 +82,6 @@ export function serializeTask(
 		// Without a replacement or explicit clear, preserve the original YAML, even if it is invalid.
 		...(clearStatusHistory || statusHistory ? { status_history: statusHistory } : {}),
 		...(task.activityHistory?.length ? { activity_history: task.activityHistory } : {}),
-		work_options: workOptions.length ? workOptions : undefined,
 		assignee: task.assignee,
 		...Object.fromEntries(
 			TASK_ROLE_FIELDS.map(({ field, key }) => [key, task[field]?.trim() ? task[field] : undefined]),
