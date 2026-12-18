@@ -94,6 +94,8 @@ const boardMetadata = {
 const liveBoard = {
 	"nav.releases": "Releases",
 	"tasks.filterByProject": "Filter by project",
+	"tasks.addProjectFilter": "+ Project",
+	"tasks.quickProjectFilter": "Quick project filter",
 	"boardProject.label": "Board project",
 	"boardProject.choose": "Choose a project",
 	"boardProject.none": "No project",

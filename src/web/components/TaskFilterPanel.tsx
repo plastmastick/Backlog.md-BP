@@ -7,6 +7,10 @@ import { getMilestoneLabel } from "../utils/milestones";
 import LabelFilterDropdown from "./LabelFilterDropdown";
 import SelectPopover from "./ui/SelectPopover";
 
+export function projectOptions(projects: readonly BoardProject[]) {
+	return projects.map(({ key, name, code }) => ({ value: key, label: `${name} (${code})` }));
+}
+
 interface TaskFilterPanelProps {
 	id: string;
 	filters: TaskPageFilters;
@@ -181,7 +185,7 @@ export default function TaskFilterPanel({
 					name={t("common.project")}
 					label={t("tasks.filterByProject")}
 					value={filters.projectKey ?? ""}
-					options={boardProjects.map(({ key, name, code }) => ({ value: key, label: `${name} (${code})` }))}
+					options={projectOptions(boardProjects)}
 					onChange={(projectKey) => onChange({ projectKey })}
 				/>
 			)}

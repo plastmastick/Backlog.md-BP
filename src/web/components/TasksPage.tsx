@@ -34,7 +34,7 @@ import { OpenQuestionsIcon } from "./OpenQuestionsMark";
 import { PageHeader } from "./PageHeader";
 import { RecordFilterTabs } from "./RecordPage";
 import { SuccessToast } from "./SuccessToast";
-import TaskFilterPanel from "./TaskFilterPanel";
+import TaskFilterPanel, { projectOptions } from "./TaskFilterPanel";
 import TaskList from "./TaskList";
 import TaskToolbar from "./TaskToolbar";
 import UuidTaskControls from "./UuidTaskControls";
@@ -437,6 +437,26 @@ export default function TasksPage({
 									}`}
 									menuClassName="min-w-44 max-w-64 max-h-56"
 								/>
+							)}
+							{showQuickChips && boardProjects && boardProjects.length > 0 && (
+								<SelectPopover
+									label={t("tasks.quickProjectFilter")}
+									value={filters.projectKey ?? ""}
+									choices={[
+										{ value: "", label: t("common.all"), dividerAfter: true },
+										...projectOptions(boardProjects),
+									]}
+									onChange={(projectKey) => changeFilters({ projectKey })}
+									showCaret={Boolean(filters.projectKey)}
+									triggerClassName={`inline-flex h-6 max-w-64 items-center gap-1 rounded-chip border px-2 text-[11.5px] font-medium transition-colors duration-150 focus-ring ${
+										filters.projectKey
+											? "border-ink bg-ink text-on-ink"
+											: "border-line bg-surface text-ink-2 hover:bg-hover hover:text-ink"
+									}`}
+									menuClassName="min-w-44 max-w-64 max-h-56"
+								>
+									{filters.projectKey ? undefined : t("tasks.addProjectFilter")}
+								</SelectPopover>
 							)}
 						</div>
 					)}
