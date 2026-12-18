@@ -82,8 +82,6 @@ export function serializeTask(
 		// Without a replacement or explicit clear, preserve the original YAML, even if it is invalid.
 		...(clearStatusHistory || statusHistory ? { status_history: statusHistory } : {}),
 		...(task.activityHistory?.length ? { activity_history: task.activityHistory } : {}),
-		// Retire the legacy key instead of preserving it as unknown metadata.
-		work_options: undefined,
 		assignee: task.assignee,
 		...Object.fromEntries(
 			TASK_ROLE_FIELDS.map(({ field, key }) => [key, task[field]?.trim() ? task[field] : undefined]),

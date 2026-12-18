@@ -183,13 +183,9 @@ board_status_groups:
 
 Точки входа: [обновление задач](src/core/backlog.ts), [запись Markdown и блокировки](src/file-system/operations.ts), [API переноса](src/server/project.ts), [сообщения доски](src/web/components/Board.tsx), [поля событий](src/utils/task-activity.ts), [карточка](src/web/components/TaskDetails.tsx). Проверка сбоев записи и освобождения, правок черновика и частичного переноса: `bun test --timeout=15000 src/test/server-task-roles.test.ts src/test/stage-history-storage.test.ts src/test/core-move-tasks-to-status.test.ts src/test/web-board-batch-move.test.tsx src/test/web-draft-editing.test.tsx`.
 
-## Совместимость Старых Карточек
+## Удаление Work Options
 
-Старый верхнеуровневый ключ `work_options` не отображается и удаляется при следующей записи карточки, в том числе при повышении черновика и присвоении числового ID в очереди UUID. Чтение не меняет файлы. Вложенные одноимённые ключи, текст Markdown и метки сохраняются. API игнорирует `workOptions` независимо от значения и не возвращает поле. Старые флаги CLI удалены.
-
-Реализация: [запись карточки](src/markdown/serializer.ts), [точечные изменения YAML](src/markdown/frontmatter.ts), [присвоение ID](src/core/uuid-task-publication.ts). Проверка без отправки данных: `bun test --isolate --timeout=15000 src/test/server-task-roles.test.ts src/test/server-board-projects.test.ts src/test/web-task-detail-deeplink.test.tsx`.
-
-После изменения задачи или черновика во внешнем редакторе из [TUI](src/core/backlog.ts) [подготовка записи](src/utils/task-updated-date.ts) удаляет устаревший ключ вместе с обновлением даты. Как и [парсер](src/markdown/frontmatter.ts), она принимает `---` без метки или с меткой `yaml` либо `yml` без учёта регистра. Закрытие без изменений не переписывает файл. Проверка: `bun test src/test/server-task-roles.test.ts -t 'after a TUI edit'`.
+Чтобы не задавать способы участия LLM в свойствах задачи, Work Options удалены из [модели](src/types/index.ts), [CLI](src/cli.ts), [API](src/core/task-lifecycle.ts) и [веб-карточки](src/web/components/TaskDetails.tsx). Миграции и автоочистки нет: [сериализатор Markdown](src/markdown/serializer.ts) сохраняет `work_options` как неизвестное поле YAML, а API игнорирует `workOptions` и не возвращает его. Проверка из корня форка на синтетических данных: `bun test --isolate --timeout=15000 src/test/server-task-roles.test.ts src/test/server-board-projects.test.ts src/test/web-task-detail-deeplink.test.tsx`.
 
 ## Цвета Типов Задач
 

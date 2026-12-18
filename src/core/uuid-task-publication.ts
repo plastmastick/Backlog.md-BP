@@ -18,7 +18,6 @@ import { basename, join, relative, resolve } from "node:path";
 import lockfile from "proper-lockfile";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
 import { FileSystem, isCreateLockError } from "../file-system/operations.ts";
-import { stripRetiredTaskMetadata } from "../markdown/frontmatter.ts";
 import { parseMarkdown, parseTask } from "../markdown/parser.ts";
 import { type BoardProject, EntityType } from "../types/index.ts";
 import { extractIdFromFilename, generateNextId } from "../utils/prefix-config.ts";
@@ -286,7 +285,7 @@ export function replaceUuidTaskId(text: string, uuid: string, id: string): strin
 		front.replace(line, (_line, start, quote, _value, end) => `${start}${quote}${id}${quote}${end}`) +
 		text.slice(front.length);
 	if (parseMarkdown(updated).frontmatter.id !== id) throw new Error("ID was not updated");
-	return stripRetiredTaskMetadata(updated);
+	return updated;
 }
 
 function isCandidate(value: Candidate): boolean {

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { type FileHandle, link, lstat, mkdtemp, open, rename, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
-import { stripRetiredTaskMetadata } from "../markdown/frontmatter.ts";
 import { type ContentRecordKind, EntityType, type Task } from "../types/index.ts";
 import { decisionIdKey } from "../utils/decision-id.ts";
 import { documentIdKey } from "../utils/document-id.ts";
@@ -324,7 +323,7 @@ function replaceFrontmatterRecordId(
 }
 
 function replaceFrontmatterTaskId(content: string, expectedId: string, newId: string): string {
-	return stripRetiredTaskMetadata(replaceFrontmatterRecordId(content, expectedId, newId, canonicalTaskId, "Task"));
+	return replaceFrontmatterRecordId(content, expectedId, newId, canonicalTaskId, "Task");
 }
 
 interface DuplicateReferenceScanResult {

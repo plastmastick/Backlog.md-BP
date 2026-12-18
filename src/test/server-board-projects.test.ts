@@ -119,15 +119,6 @@ describe("Board project HTTP contract", () => {
 		const published = replaceUuidTaskId(queued, id, numberedId);
 		expect(published).toBe(queued.replace(`id: ${id}`, `id: ${numberedId}`));
 		expect(parseTask(published)).toMatchObject({ id: numberedId, projectKey: alpha.key });
-		const extra = "custom:\n  work_options: keep\n";
-		const source = `${queued.replace("\n---\n", `\n${extra}---\n`)}\nwork_options: body\n`;
-		for (const value of ["[llm-dev]", "null", "|\n  text", "\n  nested: true"]) {
-			const legacy = source.replace(extra, `"work_options": ${value}\n${extra}`);
-			expect(replaceUuidTaskId(legacy, id, numberedId)).toBe(source.replace(`id: ${id}`, `id: ${numberedId}`));
-			expect(replaceUuidTaskId(legacy.replaceAll("\n", "\r\n"), id, numberedId)).toBe(
-				source.replace(`id: ${id}`, `id: ${numberedId}`).replaceAll("\n", "\r\n"),
-			);
-		}
 
 		await appendFile(join(root, "backlog", "config.yml"), "\nboard_projects: []\n");
 		const damaged = await request("/api/tasks", "POST", { title: "Must not be written" });

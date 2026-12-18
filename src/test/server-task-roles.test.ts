@@ -248,7 +248,7 @@ describe("BacklogServer task roles", () => {
 		}
 	});
 
-	it("ignores legacy options in API and CLI reads and drops only the root key on a real edit", async () => {
+	it("ignores removed options in API and CLI while preserving unknown YAML on edit", async () => {
 		const file = join(filesystem.tasksDir, "task-7 - Sample legacy.md");
 		const body = "\n\n    work_options: body\r\n";
 		const original = `---\nid: TASK-7\ntitle: Sample legacy\nstatus: To Do\nlabels: [llm-qa]\ntask_analyst: sample\nwork_options: [llm-dev]\nother: {work_options: keep}\n---${body}`;
@@ -282,49 +282,13 @@ describe("BacklogServer task roles", () => {
 		const saved = await savedMarkdown("TASK-7");
 		expect(saved.endsWith(`---${body}`)).toBe(true);
 		const { frontmatter } = parseMarkdown(saved);
-		expect(frontmatter).not.toHaveProperty("work_options");
 		expect(frontmatter).toMatchObject({
+			work_options: ["llm-dev"],
 			priority: "high",
 			labels: ["llm-qa"],
 			task_analyst: "sample",
 			other: { work_options: "keep" },
 		});
-	});
-
-	const editorCases = ["To Do", "Draft"].flatMap((status) =>
-		["---", "---yaml", "---yml", "---YAML", "\uFEFF--- YmL\t"].map((header) => ({ status, header })),
-	);
-	it.each(editorCases)("cleans retired metadata only after a TUI edit: %j", async ({ status, header }) => {
-		const core = server.standaloneProject?.core;
-		if (!core) throw new Error("Missing project");
-		const response = await request("/api/tasks", "POST", { title: "Sample editor", status });
-		const { id } = (await response.json()) as Task;
-		const task = status === "Draft" ? await filesystem.loadDraft(id) : await filesystem.loadTask(id);
-		if (!task?.filePath) throw new Error("Missing editor fixture");
-		const file = Bun.file(task.filePath);
-		const extra = '"work_options":\n  - obsolete\ncustom:\n  work_options: keep';
-		const original = (await file.text()).replace(/^---/, header).replace("\n---\n", `\n${extra}\n---\n`);
-		await Bun.write(task.filePath, original);
-		const editor = spyOn(core, "openEditor").mockResolvedValue(true);
-		const edit = () => core.editTaskInTui(id, {} as Parameters<typeof core.editTaskInTui>[1], task);
-		try {
-			expect((await edit()).changed).toBe(false);
-			expect(await file.bytes()).toEqual(new TextEncoder().encode(original));
-			editor.mockImplementationOnce(async (path) => {
-				await Bun.write(path, `${original}\nwork_options: body\n`);
-				return true;
-			});
-			expect((await edit()).changed).toBe(true);
-			const saved = await file.text();
-			expect(saved.startsWith(`${header.replace(/^\uFEFF/, "")}\n`)).toBe(true);
-			const { frontmatter } = parseMarkdown(saved);
-			expect(frontmatter).not.toHaveProperty("work_options");
-			expect(frontmatter).toMatchObject({ id, status, custom: { work_options: "keep" } });
-			expect(frontmatter.updated_date).toBeTruthy();
-			expect(saved.endsWith("\nwork_options: body\n")).toBe(true);
-		} finally {
-			editor.mockRestore();
-		}
 	});
 
 	it("ignores legacy options on creation and both draft promotion routes", async () => {
@@ -338,7 +302,6 @@ describe("BacklogServer task roles", () => {
 			if (!path) throw new Error("Missing draft");
 			const text = await Bun.file(path).text();
 			expect(text).not.toContain("work_options:");
-			await Bun.write(path, text.replace("\n---\n", "\nwork_options:\n  - llm-dev\ncustom: keep\n---\n"));
 			const route = method === "PUT" ? `/api/tasks/${draft.id}` : `/api/drafts/${draft.id}/promote`;
 			const promoted = await request(route, method, { status: "To Do", workOptions: [42] });
 			expect(promoted.status).toBe(200);
@@ -347,7 +310,6 @@ describe("BacklogServer task roles", () => {
 			if (!task) throw new Error("Missing promoted task");
 			const { frontmatter } = parseMarkdown(await savedMarkdown(task.id));
 			expect(frontmatter).not.toHaveProperty("work_options");
-			expect(frontmatter.custom).toBe("keep");
 		}
 	});
 
