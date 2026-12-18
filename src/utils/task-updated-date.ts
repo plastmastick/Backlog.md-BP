@@ -14,7 +14,7 @@ function readFields(source: string): Record<string, unknown> {
 
 /** Stamp a raw editor save and retire obsolete metadata without rewriting unrelated fields. */
 export function prepareTaskEditorSave(content: string, updatedDate: string): string {
-	const opening = /^\uFEFF?---[ \t]*(?:yaml[ \t]*)?(\r?\n)/.exec(content);
+	const opening = /^\uFEFF?---[^\S\r\n]*(?:ya?ml[^\S\r\n]*)?(\r?\n)/i.exec(content);
 	if (!opening || !updatedDate) return content;
 	const closing = content.indexOf("\n---", opening[0].length - 1);
 	if (closing < 0) return content;

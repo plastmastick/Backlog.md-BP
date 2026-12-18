@@ -189,7 +189,7 @@ board_status_groups:
 
 Реализация: [запись карточки](src/markdown/serializer.ts), [точечные изменения YAML](src/markdown/frontmatter.ts), [присвоение ID](src/core/uuid-task-publication.ts). Проверка без отправки данных: `bun test --isolate --timeout=15000 src/test/server-task-roles.test.ts src/test/server-board-projects.test.ts src/test/web-task-detail-deeplink.test.tsx`.
 
-После изменения задачи или черновика во внешнем редакторе из [TUI](src/core/backlog.ts) [подготовка записи](src/utils/task-updated-date.ts) удаляет устаревший ключ вместе с обновлением даты. Закрытие без изменений не переписывает файл. Проверка: `bun test src/test/server-task-roles.test.ts -t 'after a TUI edit'`.
+После изменения задачи или черновика во внешнем редакторе из [TUI](src/core/backlog.ts) [подготовка записи](src/utils/task-updated-date.ts) удаляет устаревший ключ вместе с обновлением даты. Как и [парсер](src/markdown/frontmatter.ts), она принимает `---` без метки или с меткой `yaml` либо `yml` без учёта регистра. Закрытие без изменений не переписывает файл. Проверка: `bun test src/test/server-task-roles.test.ts -t 'after a TUI edit'`.
 
 ## Цвета Типов Задач
 
