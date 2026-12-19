@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { type Document, isCollection, isMap, isNode, isScalar, parseDocument, visit } from "yaml";
+import { CRM_VISIBILITY } from "../core/config-schema.ts";
 import type { BacklogConfig } from "../types/index.ts";
 
 function commentsIn(value: unknown): string {
@@ -46,15 +47,30 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 		filesystem_only: config.filesystemOnly,
 		zero_padded_ids: config.zeroPaddedIds,
 		bypass_git_hooks: config.bypassGitHooks,
+		auto_assign_document_ids: config.autoAssignDocumentIds,
 		check_active_branches: config.checkActiveBranches,
 		active_branch_days: config.activeBranchDays,
 		onStatusChange: config.onStatusChange || undefined,
 		task_prefix: config.prefixes?.task || undefined,
 		backlog_directory: config.backlogDirectory || undefined,
 	};
+	for (const [key, field] of Object.entries(CRM_VISIBILITY)) {
+		if (typeof config[field] === "boolean") values[key] = config[field];
+	}
+	return patchConfigValues(original, path, values);
+}
+
+/** A project upgrade changes only its own keys and must not fill in unrelated defaults. */
+export function patchConfigValues(original: string | undefined, path: string, values: Record<string, unknown>): string {
 	try {
-		const document: Document = parseDocument(original ?? "", { uniqueKeys: false });
+		// Re-init and ordinary saves must preserve opaque integers just like the first upgrade write.
+		const document: Document = parseDocument(original ?? "", { uniqueKeys: false, intAsBigInt: true });
 		if (document.errors.length) throw document.errors[0];
+		visit(document, {
+			Scalar(_, node) {
+				if (typeof node.value === "bigint" && Number.isSafeInteger(Number(node.value))) node.value = Number(node.value);
+			},
+		});
 		if (!document.contents) document.contents = document.createNode({});
 		if (!isMap(document.contents)) throw new Error("Expected a YAML mapping of settings.");
 		const mapping = document.contents;
