@@ -61,9 +61,14 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 }
 
 /** A project upgrade changes only its own keys and must not fill in unrelated defaults. */
-export function patchConfigValues(original: string | undefined, path: string, values: Record<string, unknown>): string {
+export function patchConfigValues(
+	original: string | undefined,
+	path: string,
+	values: Record<string, unknown>,
+	{ intAsBigInt = false } = {},
+): string {
 	try {
-		const document: Document = parseDocument(original ?? "", { uniqueKeys: false });
+		const document: Document = parseDocument(original ?? "", { uniqueKeys: false, intAsBigInt });
 		if (document.errors.length) throw document.errors[0];
 		if (!document.contents) document.contents = document.createNode({});
 		if (!isMap(document.contents)) throw new Error("Expected a YAML mapping of settings.");

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { readFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, readFile, symlink, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { $ } from "bun";
 import { CLI_AGENT_NUDGE_VERSION } from "../guidelines/index.ts";
 import { getTestCliPath } from "./test-cli.ts";
@@ -22,6 +22,104 @@ describe("Backlog 1.x first use", () => {
 		root = await createTestDirOutsideRepository("upgrade-v1");
 	});
 	afterEach(async () => safeCleanup(root));
+
+	it("refuses invalid UTF-8 before appending instructions or moving records", async () => {
+		const bytes = Buffer.from([35, 32, 255, 10]);
+		await Bun.write(file("AGENTS.md"), bytes);
+		await Bun.write(file("backlog/config.yml"), config);
+		const archived = "backlog/archive/tasks/task-2 - Shipped.md";
+		await Bun.write(file(archived), finished);
+		const result = await cli("task", "list").nothrow();
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr.toString()).toMatch(/AGENTS\.md.*UTF-8/);
+		expect(await readFile(file("AGENTS.md"))).toEqual(bytes);
+		expect(await read(archived)).toBe(finished);
+	});
+
+	it("keeps opaque integers in settings, tasks and documents", async () => {
+		const opaque = "external_id: 9007199254740993";
+		const task = "backlog/tasks/task-1 - Sample.md";
+		const doc = "backlog/docs/doc-1 - Sample.md";
+		await Bun.write(file("backlog/config.yml"), `${config}projects: [Storefront]\n${opaque}\n`);
+		await Bun.write(file(task), `---\nid: TASK-1\ntitle: Sample\nproject: Storefront\n${opaque}\n---\n`);
+		await Bun.write(file(doc), `---\nid: doc-1\ntitle: Sample\ntags: [receipt]\n${opaque}\n---\n`);
+		await cli("task", "list");
+		for (const path of [task, doc, "backlog/config.yml"]) {
+			const text = await read(path);
+			expect(text).toContain(opaque);
+			expect(text).toContain("labels:");
+		}
+	});
+
+	it("merges an indentless tag sequence with existing labels once", async () => {
+		const doc = "backlog/docs/doc-1 - Sample.md";
+		await Bun.write(file("backlog/config.yml"), config);
+		await Bun.write(
+			file(doc),
+			"---\nid: doc-1\ntitle: Sample\ntags:\n- receipt\n- shared\nlabels: [shared]\n---\nBody\n",
+		);
+		await cli("task", "list");
+		const first = await read(doc);
+		expect(first).not.toContain("tags:");
+		expect(first).toEndWith("---\nBody\n");
+		expect(Bun.YAML.parse(first.split("---")[1] ?? "")).toMatchObject({ labels: ["shared", "receipt"] });
+		await cli("task", "list");
+		expect(await read(doc)).toBe(first);
+	});
+
+	it.each(["AGENTS.md", "backlog/config.yml", "backlog/tasks/task-1 - Sample.md"])(
+		"refuses a shared file at %s without marking the upgrade complete",
+		async (path) => {
+			const outside = await createTestDirOutsideRepository("upgrade-shared");
+			try {
+				const target = join(outside, "original");
+				const records = {
+					"AGENTS.md": oldBlock,
+					"backlog/config.yml": `${config}projects: [Storefront]\n`,
+					"backlog/tasks/task-1 - Sample.md": "---\nid: TASK-1\ntitle: Sample\nproject: Storefront\n---\n",
+				};
+				for (const [name, text] of Object.entries(records)) {
+					await Bun.write(name === path ? target : file(name), text);
+				}
+				await mkdir(dirname(file(path)), { recursive: true });
+				if (process.platform === "win32") await link(target, file(path));
+				else await symlink(target, file(path));
+				const result = await cli("task", "list").nothrow();
+				expect(result.exitCode).toBe(1);
+				expect(result.stderr.toString()).toContain("external or shared link");
+				for (const [name, text] of Object.entries(records)) {
+					expect(await read(name)).toBe(text);
+					if (path === name) expect(await readFile(target, "utf8")).toBe(text);
+				}
+			} finally {
+				await safeCleanup(outside);
+			}
+		},
+	);
+
+	it.each(["docs/nested", "tasks", "completed"])("rejects an external directory at %s before writing", async (dir) => {
+		const outside = await createTestDirOutsideRepository("upgrade-outside");
+		try {
+			const link = file(`backlog/${dir}`);
+			await mkdir(dirname(link), { recursive: true });
+			await Bun.write(file("backlog/config.yml"), config);
+			const archived = "backlog/archive/tasks/task-2 - Shipped.md";
+			await Bun.write(file(archived), finished);
+			const record = join(outside, dir === "tasks" ? "task-1 - Sample.md" : "doc-1 - Sample.md");
+			const id = dir === "tasks" ? "TASK-1" : "doc-1";
+			const text = `---\nid: ${id}\ntitle: Sample\nproject: Storefront\ntags: [receipt]\n---\n`;
+			await Bun.write(record, text);
+			await symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+			const result = await cli("task", "list").nothrow();
+			expect(result.exitCode).toBe(1);
+			expect(await readFile(record, "utf8")).toBe(text);
+			expect(await Bun.file(join(outside, "task-2 - Shipped.md")).exists()).toBe(false);
+			expect(await read(archived)).toBe(finished);
+			expect(await Bun.file(file("AGENTS.md")).exists()).toBe(false);
+		} finally {
+			await safeCleanup(outside);
+		}
+	});
 
 	it("turns categories and document tags into searchable labels before resolving a workspace", async () => {
 		await Bun.write(file("AGENTS.md"), oldBlock);

@@ -1472,13 +1472,18 @@ describe("Backlog TUI 2.0 9-tab shell, mouse parity, and terminal-adaptive theme
 				const submit = () => harness.click(col + 2, row);
 				submit();
 				if (withCatalog) {
-					await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+					// The harness can render the choices before the picker receives keyboard focus.
+					const waitForPicker = () =>
+						harness.waitFor(
+							() => harness.screen.focused?.type === "list" && harness.getText().includes("Sample project (SMP)"),
+						);
+					await waitForPicker();
 					harness.press("escape");
 					await harness.waitFor(() => !harness.getText().includes("Choose a board project"));
 					expect(harness.getText()).toContain("Sample TUI task");
 					expect(await core.filesystem.listTasks()).toEqual([]);
 					submit();
-					await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+					await waitForPicker();
 					await core.filesystem.saveConfig({
 						...config,
 						boardProjects: [{ key: "other", name: "Other project", code: "OTH" }],
@@ -1489,7 +1494,7 @@ describe("Backlog TUI 2.0 9-tab shell, mouse parity, and terminal-adaptive theme
 					expect(await core.filesystem.listTasks()).toEqual([]);
 					await core.filesystem.saveConfig({ ...config, boardProjects });
 					submit();
-					await harness.waitFor(() => harness.getText().includes("Sample project (SMP)"));
+					await waitForPicker();
 					harness.press("enter");
 				}
 				await harness.waitFor(() => harness.getText().includes("Created TASK-"));

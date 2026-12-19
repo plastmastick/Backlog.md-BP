@@ -362,7 +362,8 @@ export function patchFrontmatter(
 		}
 		const prefix = lines[entryIndex]?.match(new RegExp(`^${key}\\s*:[ \\t]*`))?.[0] ?? `${key}: `;
 		let entryEnd = entryIndex + 1;
-		while (entryEnd < closingIndex && /^[ \t]/.test(lines[entryEnd] ?? "")) entryEnd++;
+		// A block sequence may start at the same indentation as its mapping key.
+		while (entryEnd < closingIndex && /^(?:[ \t]|-\s)/.test(lines[entryEnd] ?? "")) entryEnd++;
 		const replacement =
 			value === undefined
 				? []

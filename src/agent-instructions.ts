@@ -111,7 +111,12 @@ export async function planV1InstructionUpgrade(projectRoot: string) {
 	const path = join(projectRoot, "AGENTS.md");
 	let before: string | undefined;
 	try {
-		before = await readFile(path, "utf8");
+		const bytes = await readFile(path);
+		try {
+			before = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+		} catch (cause) {
+			throw new Error(`Cannot upgrade ${path}: invalid UTF-8.`, { cause });
+		}
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
