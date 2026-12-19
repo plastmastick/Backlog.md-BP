@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { link, mkdir, readFile, stat, symlink, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { $ } from "bun";
+import { upgradeV1Project } from "../core/upgrade-v1.ts";
 import { CLI_AGENT_NUDGE_VERSION } from "../guidelines/index.ts";
 import { legacyTaskGeneration } from "../utils/task-generation.ts";
 import { getTestCliPath } from "./test-cli.ts";
@@ -46,6 +48,36 @@ describe("Backlog 1.x first use", () => {
 		expect(await readFile(file(settings))).toEqual(yaml);
 		expect(await readFile(file(task))).toEqual(card);
 		expect(await read("AGENTS.md")).toBe(oldBlock);
+	});
+
+	it("refuses a legacy archive copy before editing the source and retries with a hard link", async () => {
+		const source = "backlog/archive/tasks/task-2 - Shipped.md";
+		const target = "backlog/completed/task-2 - Shipped.md";
+		const original = finished.replace("dependencies:", "project: Sample\ndependencies:");
+		await Bun.write(file("backlog/config.yml"), config);
+		await Bun.write(file(source), original);
+		const identity = await stat(file(source), { bigint: true });
+		const hardLink = spyOn(fsPromises, "link").mockRejectedValue(
+			Object.assign(new Error("No link"), { code: "EXDEV" }),
+		);
+		try {
+			await expect(upgradeV1Project(root)).rejects.toThrow("hard link");
+			expect(await read(source)).toBe(original);
+			expect((await stat(file(source), { bigint: true })).ino).toBe(identity.ino);
+			expect(await Bun.file(file(target)).exists()).toBe(false);
+			expect(await Bun.file(file("AGENTS.md")).exists()).toBe(false);
+		} finally {
+			hardLink.mockRestore();
+		}
+		await upgradeV1Project(root);
+		const migrated = await read(target);
+		expect(migrated).not.toContain("task_generation:");
+		expect(migrated).toContain("labels:");
+		expect(legacyTaskGeneration(await stat(file(target), { bigint: true }))).toBe(legacyTaskGeneration(identity));
+		expect(await Bun.file(file(source)).exists()).toBe(false);
+		expect(await read("AGENTS.md")).toContain(currentVersion);
+		expect(await upgradeV1Project(root)).toBeUndefined();
+		expect(await read(target)).toBe(migrated);
 	});
 
 	it("does not assign a generation on first read but records one on an ordinary edit", async () => {

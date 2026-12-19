@@ -11,6 +11,7 @@ import { parseMarkdown } from "../markdown/parser.ts";
 import type { BacklogConfig } from "../types/index.ts";
 import { documentIdKey } from "../utils/document-id.ts";
 import { isWithin } from "../utils/path-within.ts";
+import { readTaskGeneration } from "../utils/task-generation.ts";
 import { canonicalTaskId, extractDraftIdFromFilename, extractTaskIdFromFilename } from "../utils/task-path.ts";
 import { isTerminalStatus } from "../utils/terminal-status.ts";
 import { moveWithoutReplacing } from "./archived-task-move.ts";
@@ -238,18 +239,22 @@ async function applyChange(fs: FileSystem, change: RecordChange) {
 	const { id, kind, path, before, after, completedPath } = change;
 	const apply = async () => {
 		await checkUpgradePath(fs.rootDir, path);
-		if (before !== after) {
-			if (kind === "task" && !Object.hasOwn(parseMarkdown(markdownHeader(before)).frontmatter, "task_generation")) {
-				await updateLegacyTask(fs.rootDir, change);
-			} else await fs.writeRecordIfUnchanged(path, before, after, id);
-		}
+		const legacy =
+			kind === "task" && !readTaskGeneration(parseMarkdown(markdownHeader(before)).frontmatter.task_generation);
 		if (completedPath) {
 			await checkUpgradePath(fs.rootDir, completedPath);
 			await mkdir(dirname(completedPath), { recursive: true });
 			await fs.withRecordMove(async () => {
-				if ((await readUpgradeText(path)) !== after) throw new Error(`${path} changed during upgrade. Try again.`);
-				await moveWithoutReplacing(path, completedPath);
+				if ((await readUpgradeText(path)) !== before) throw new Error(`${path} changed during upgrade. Try again.`);
+				await moveWithoutReplacing(path, completedPath, { forbidCopy: legacy });
 			});
+		}
+		// Only convert categories after the move succeeds. A retry also scans completed tasks.
+		if (before !== after) {
+			const target = completedPath ?? path;
+			await checkUpgradePath(fs.rootDir, target);
+			if (legacy) await updateLegacyTask(fs.rootDir, { ...change, path: target });
+			else await fs.writeRecordIfUnchanged(target, before, after, id);
 		}
 	};
 	if (kind === "document") return fs.withContentRecordLock(kind, id, apply);
