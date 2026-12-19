@@ -36,6 +36,51 @@ describe("Backlog 1.x first use", () => {
 		expect(await read(archived)).toBe(finished);
 	});
 
+	it("keeps exact integers through first init, normal settings writes and repeated init", async () => {
+		const opaque = "external_id: 9007199254740993";
+		const settings = "backlog/config.yml";
+		await Bun.write(file(settings), `${config}projects: [Storefront]\n${opaque}\n`);
+		await Bun.write(
+			file("backlog/tasks/task-1 - Sample.md"),
+			"---\nid: TASK-1\ntitle: Sample\nproject: Storefront\n---\n",
+		);
+		await cli("init", "Receipts", "--defaults", "--no-git");
+		expect(await read(settings)).toContain(opaque);
+		await cli("config", "set", "defaultPort", "7342");
+		const saved = await read(settings);
+		expect(saved).toContain(opaque);
+		expect(Bun.YAML.parse(saved)).toMatchObject({ default_port: 7342, labels: ["Storefront"] });
+		await cli("init", "Receipts", "--defaults", "--no-git");
+		expect(await read(settings)).toBe(saved);
+	});
+
+	it.each(["list", "init"])("rejects damaged CLAUDE instructions before migration via %s", async (command) => {
+		const bytes = Buffer.concat([Buffer.from(oldBlock), Buffer.from([255])]);
+		await Bun.write(file("CLAUDE.md"), bytes);
+		await Bun.write(file("AGENTS.md"), oldBlock);
+		await Bun.write(file("backlog/config.yml"), config);
+		const archived = "backlog/archive/tasks/task-2 - Shipped.md";
+		await Bun.write(file(archived), finished);
+		const args = command === "init" ? ["init", "Receipts", "--defaults", "--no-git"] : ["task", "list"];
+		const result = await cli(...args).nothrow();
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr.toString()).toMatch(/CLAUDE\.md.*UTF-8/);
+		expect(await readFile(file("CLAUDE.md"))).toEqual(bytes);
+		expect(await read("AGENTS.md")).toBe(oldBlock);
+		expect(await read(archived)).toBe(finished);
+	});
+
+	it("reads a current shared AGENTS marker without allowing init to rewrite it", async () => {
+		const current = oldBlock.replace("1.57.4", CLI_AGENT_NUDGE_VERSION);
+		await Bun.write(file("backlog/config.yml"), config);
+		await Bun.write(file("shared.md"), current);
+		await link(file("shared.md"), file("AGENTS.md"));
+		await cli("task", "list");
+		expect((await cli("init", "Receipts", "--defaults", "--no-git").nothrow()).exitCode).toBe(1);
+		expect(await read("shared.md")).toBe(current);
+		expect(await read("AGENTS.md")).toBe(current);
+	});
+
 	it("keeps opaque integers in settings, tasks and documents", async () => {
 		const opaque = "external_id: 9007199254740993";
 		const task = "backlog/tasks/task-1 - Sample.md";

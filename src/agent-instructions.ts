@@ -3,11 +3,12 @@
  * replaces, which files hold the block, and how a block is found, written and refreshed. The first 2.0
  * instruction block in AGENTS.md also records a completed project upgrade.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { GitOperations } from "./git/operations.ts";
 import { CLI_AGENT_NUDGE, CLI_AGENT_NUDGE_VERSION } from "./guidelines/index.ts";
+import { isWithin } from "./utils/path-within.ts";
 
 /** The files `backlog init` writes the Backlog block into (see `resolveInitAgentInstructionFiles`). */
 export type AgentInstructionFile = "AGENTS.md" | "CLAUDE.md";
@@ -105,18 +106,22 @@ function replaceRetiredMcpBlocks(content: string): string {
 	return keepOneCurrentBlock(content, RETIRED_MCP_MARKERS, fileHasBacklogBlock);
 }
 
+export async function readInstructionText(path: string): Promise<string> {
+	const bytes = await readFile(path);
+	try {
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+	} catch (cause) {
+		throw new Error(`Cannot upgrade ${path}: invalid UTF-8.`, { cause });
+	}
+}
+
 /** A 1.x MCP installation can have no block at all. Only a managed 2.x or newer block
  * proves that the project has already crossed the 2.0 data boundary. */
 export async function planV1InstructionUpgrade(projectRoot: string) {
 	const path = join(projectRoot, "AGENTS.md");
 	let before: string | undefined;
 	try {
-		const bytes = await readFile(path);
-		try {
-			before = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-		} catch (cause) {
-			throw new Error(`Cannot upgrade ${path}: invalid UTF-8.`, { cause });
-		}
+		before = await readInstructionText(path);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
@@ -140,7 +145,7 @@ export async function planV1InstructionUpgrade(projectRoot: string) {
 async function refreshBlocksInFile(filePath: string): Promise<boolean> {
 	let content: string;
 	try {
-		content = await readFile(filePath, "utf8");
+		content = await readInstructionText(filePath);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ENOENT" || code === "ENOTDIR") return false;
@@ -148,6 +153,9 @@ async function refreshBlocksInFile(filePath: string): Promise<boolean> {
 	}
 	const refreshed = replaceRetiredMcpBlocks(content).replace(managedBlockPattern, refreshManagedBlock);
 	if (refreshed === content) return false;
+	if (!isWithin(await realpath(dirname(filePath)), await realpath(filePath)) || (await stat(filePath)).nlink > 1) {
+		throw new Error(`Cannot refresh through an external or shared link: ${filePath}`);
+	}
 	await writeFile(filePath, refreshed);
 	return true;
 }
@@ -219,18 +227,12 @@ export async function addAgentInstructions(
 		let finalContent = wrappedBlock;
 
 		if (fileExists) {
-			try {
-				const existingRaw =
-					process.platform === "win32" ? readFileSync(filePath, "utf-8") : await Bun.file(filePath).text();
-				const merged = mergeGuidelineBlock(existingRaw, wrappedBlock);
-				if (merged === null) {
-					results.push({ action: "unchanged", fileName: name, filePath });
-					continue;
-				}
-				finalContent = merged;
-			} catch (error) {
-				console.error(`Error reading existing file ${filePath}:`, error);
+			const merged = mergeGuidelineBlock(await readInstructionText(filePath), wrappedBlock);
+			if (merged === null) {
+				results.push({ action: "unchanged", fileName: name, filePath });
+				continue;
 			}
+			finalContent = merged;
 		}
 
 		await mkdir(dirname(filePath), { recursive: true });

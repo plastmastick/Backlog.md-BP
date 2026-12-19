@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { planV1InstructionUpgrade, refreshAgentInstructions } from "../agent-instructions.ts";
+import { planV1InstructionUpgrade, readInstructionText, refreshAgentInstructions } from "../agent-instructions.ts";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
 import { patchConfigValues } from "../file-system/config-serialization.ts";
 import { FileSystem } from "../file-system/operations.ts";
@@ -221,8 +221,12 @@ async function applyChange(fs: FileSystem, change: RecordChange) {
  * the managed instructions are the last write so a failed run remains eligible. */
 export async function upgradeV1Project(projectRoot: string, mode: "startup" | "init" = "startup") {
 	const root = await realpath(projectRoot);
+	const planned = await planV1InstructionUpgrade(root);
+	if (!planned && mode === "startup") return;
 	await checkUpgradePath(root, join(root, "AGENTS.md"));
-	if (!(await planV1InstructionUpgrade(root))) return;
+	const claude = join(root, "CLAUDE.md");
+	if (await checkUpgradePath(root, claude)) await readInstructionText(claude);
+	if (!planned) return;
 	const fs = new FileSystem(root);
 	const { configPath, backlogPath } = fs.resolveBacklogDirectoryInfo();
 	if (!configPath || !backlogPath || !existsSync(backlogPath)) return;
@@ -252,7 +256,7 @@ export async function upgradeV1Project(projectRoot: string, mode: "startup" | "i
 		// The task project fields are evidence for the config change. Keep them until it succeeds.
 		if (settings) {
 			await checkUpgradePath(root, configPath);
-			const updated = patchConfigValues(source, configPath, settings, { intAsBigInt: true });
+			const updated = patchConfigValues(source, configPath, settings);
 			await fs.writeRecordIfUnchanged(configPath, source, updated, "projects");
 		}
 		for (const change of changes) await applyChange(fs, change);

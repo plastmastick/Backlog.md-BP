@@ -61,15 +61,16 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 }
 
 /** A project upgrade changes only its own keys and must not fill in unrelated defaults. */
-export function patchConfigValues(
-	original: string | undefined,
-	path: string,
-	values: Record<string, unknown>,
-	{ intAsBigInt = false } = {},
-): string {
+export function patchConfigValues(original: string | undefined, path: string, values: Record<string, unknown>): string {
 	try {
-		const document: Document = parseDocument(original ?? "", { uniqueKeys: false, intAsBigInt });
+		// Re-init and ordinary saves must preserve opaque integers just like the first upgrade write.
+		const document: Document = parseDocument(original ?? "", { uniqueKeys: false, intAsBigInt: true });
 		if (document.errors.length) throw document.errors[0];
+		visit(document, {
+			Scalar(_, node) {
+				if (typeof node.value === "bigint" && Number.isSafeInteger(Number(node.value))) node.value = Number(node.value);
+			},
+		});
 		if (!document.contents) document.contents = document.createNode({});
 		if (!isMap(document.contents)) throw new Error("Expected a YAML mapping of settings.");
 		const mapping = document.contents;
