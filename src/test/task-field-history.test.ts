@@ -8,7 +8,38 @@ import { mergeWorkflowHistories } from "../core/workflow-history.ts";
 import { readProjectTaskList } from "../core/workspace.ts";
 import { parseTask } from "../markdown/parser.ts";
 import type { WorkflowHistoryEntry } from "../types/index.ts";
+import { calculateStageDurations } from "../utils/stage-durations.ts";
 import { createUniqueTestDir, initializeTestProject, safeCleanup } from "./test-utils.ts";
+
+it("matches combined status and AC events before and after a draft round trip", () => {
+	const at = "2026-01-02T03:04:05Z";
+	const event = { at, from: "To Do", status: "Done", checked: { ac: [1] } };
+	const board = parseTask(`---
+id: TASK-1
+title: Sample
+status: Done
+status_history:
+  - {status: Done, entered_at: '2026-01-02T03:04:05.000Z', from: To Do, with_checklist: true}
+workflow_history:
+  - {at: '${at}', checked: {ac: [1]}}
+---
+`);
+	const promoted = parseTask(`---
+id: TASK-2
+title: Sample
+status: To Do
+status_history:
+  - {status: To Do, entered_at: '2026-01-02T03:04:07.000Z', workflow_index: 2}
+workflow_history:
+  - ${JSON.stringify(event)}
+  - {at: '2026-01-02T03:04:06Z', from: Done, status: Draft}
+---
+`);
+	expect(board.workflowHistory).toEqual([event]);
+	expect(promoted.workflowHistory).toHaveLength(3);
+	expect(mergeWorkflowHistories([board.workflowHistory, promoted.workflowHistory])).toEqual(promoted.workflowHistory);
+	expect(mergeWorkflowHistories([promoted.workflowHistory, board.workflowHistory])).toEqual(promoted.workflowHistory);
+});
 
 it("keeps repeated checklist flips within one second across two copies", () => {
 	const at = "2026-01-02T03:04:05Z";
@@ -67,6 +98,30 @@ ${body}
 	afterEach(async () => {
 		core.disposeContentStore();
 		await safeCleanup(dir);
+	});
+
+	it("takes stage durations from the status branch despite a newer description", async () => {
+		const original = await Bun.file(path).text();
+		const stages = [
+			{ status: "To Do", entered_at: "2025-01-02T03:04:05.000Z", initial: true },
+			{ status: "Done", entered_at: "2025-01-02T03:09:05.000Z" },
+		];
+		await Bun.write(path, original.replace("status: To Do", `status: Done\nstatus_history: ${JSON.stringify(stages)}`));
+		const date = new Date(now + 60000).toISOString();
+		await $`git commit -am status`
+			.cwd(dir)
+			.env({ ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
+			.quiet();
+		await $`git switch main`.cwd(dir).quiet();
+		await commit(2, "To Do", [], "## Description\n\nEdited independently");
+		const shown = await core.getTask("1");
+		if (!shown) throw new Error("Missing projected task");
+		expect(shown).toMatchObject({ status: "Done", description: "Edited independently" });
+		expect(calculateStageDurations(shown)).toMatchObject({
+			closed: [{ status: "To Do", milliseconds: 300000 }],
+			ideaToFinish: 300000,
+			incompleteHistory: false,
+		});
 	});
 
 	it("projects CRM fields and activity independently of a later description on another branch", async () => {

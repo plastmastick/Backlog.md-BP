@@ -103,7 +103,16 @@ export function mergeEventHistories<T extends { at: string }>(histories: (T[] | 
 	for (const history of histories) {
 		const seen = new Map<string, number>();
 		for (const entry of history ?? []) {
-			const key = JSON.stringify(entry);
+			// Projected and fully stored events can have different property order. Keep array order intact.
+			const key = JSON.stringify(entry, (_, value) =>
+				value && typeof value === "object" && !Array.isArray(value)
+					? Object.fromEntries(
+							Object.keys(value)
+								.sort()
+								.map((name) => [name, value[name]]),
+						)
+					: value,
+			);
 			const occurrence = (seen.get(key) ?? 0) + 1;
 			seen.set(key, occurrence);
 			if (occurrence <= (counts.get(key) ?? 0)) continue;

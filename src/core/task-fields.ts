@@ -260,6 +260,7 @@ export function resolveTaskFields(records: TaskIdentityRecord[]): Task | undefin
 	const content = winners.get("content")?.task;
 	if (!content) return;
 	const jira = winners.get("jiraKey")?.task ?? content;
+	const stage = winners.get("status")?.task ?? content;
 	const task: Task = {
 		...content,
 		projectKey: winners.get("projectKey")?.task.projectKey,
@@ -270,7 +271,8 @@ export function resolveTaskFields(records: TaskIdentityRecord[]): Task | undefin
 		jiraKey: jira.jiraKey,
 		jiraTitle: jira.jiraTitle,
 		activityHistory: mergeEventHistories(candidates.map((row) => row.task.activityHistory)),
-		status: winners.get("status")?.task.status ?? content.status,
+		status: stage.status,
+		statusHistory: stage.statusHistory,
 		assignee: [...(winners.get("assignee")?.task.assignee ?? content.assignee)],
 		labels: [...(winners.get("labels")?.task.labels ?? content.labels)],
 		fieldUpdatedAt: times,
