@@ -3959,7 +3959,8 @@ export class Core {
 						const edit = edits[index];
 						if (!edit) throw new Error(`Missing edit for ${task.id}`);
 						const { original: stored, visible } = edit;
-						actual.set(task.id, stored);
+						// A no-op move still returns the displayed fields. Only local values are writable.
+						actual.set(task.id, visible);
 						if (!move) {
 							assertTaskRevision(stored, task.revision);
 							return task;
@@ -4015,10 +4016,7 @@ export class Core {
 					releaseFailures.push(taskId);
 				},
 			);
-		const failure =
-			move && (await this.fs.getGitCheckout())
-				? await this.fs.withSharedTaskLocks([...move.movedIds], writeBatch)
-				: await writeBatch();
+		const failure = move ? await this.fs.withSharedTaskLocks([...move.movedIds], writeBatch) : await writeBatch();
 		const lockWarning =
 			releaseFailures.length > 0
 				? `Could not release the task lock for ${releaseFailures.join(", ")}. Check the saved results and resolve the lock before retrying.`

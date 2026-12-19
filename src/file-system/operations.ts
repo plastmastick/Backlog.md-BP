@@ -110,6 +110,7 @@ interface CreateLockOptions {
 }
 
 interface CreateLockTarget {
+	sharedCheckout?: boolean;
 	legacyCreateLock?: string;
 	locksDir: string;
 	project: string;
@@ -844,6 +845,7 @@ export class FileSystem {
 			const key = createHash("sha256").update(project).digest("hex");
 			return {
 				project: join(commonGitDir.directory, key),
+				sharedCheckout: true,
 				locksDir: join(commonGitDir.directory, "backlog.md", "locks", key),
 				// Older CRM publishers use the unscoped creation lock for the root board.
 				legacyCreateLock:
@@ -859,7 +861,9 @@ export class FileSystem {
 
 	/** Coordinate the shared fields of one identity across linked checkouts. */
 	async withSharedTaskLocks<T>(ids: string[], apply: (project: string) => Promise<T>): Promise<T> {
-		const { locksDir, project } = await this.getCreateLockTarget(this.backlogDir);
+		const { locksDir, project, sharedCheckout } = await this.getCreateLockTarget(this.backlogDir);
+		// Without linked checkouts the per-record locks already serialize edits.
+		if (!sharedCheckout) return apply(project);
 		const keys = [...new Set(ids.map((id) => canonicalTaskId(id)))].sort();
 		const acquire = async (index: number): Promise<T> => {
 			const id = keys[index];
