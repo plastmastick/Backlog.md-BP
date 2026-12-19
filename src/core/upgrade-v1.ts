@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { planV1InstructionUpgrade, readInstructionText, refreshAgentInstructions } from "../agent-instructions.ts";
 import { DEFAULT_DIRECTORIES } from "../constants/index.ts";
@@ -11,7 +11,6 @@ import { parseMarkdown } from "../markdown/parser.ts";
 import type { BacklogConfig } from "../types/index.ts";
 import { documentIdKey } from "../utils/document-id.ts";
 import { isWithin } from "../utils/path-within.ts";
-import { legacyTaskGeneration, preserveTaskGeneration } from "../utils/task-generation.ts";
 import { canonicalTaskId, extractDraftIdFromFilename, extractTaskIdFromFilename } from "../utils/task-path.ts";
 import { isTerminalStatus } from "../utils/terminal-status.ts";
 import { moveWithoutReplacing } from "./archived-task-move.ts";
@@ -94,9 +93,18 @@ function categorySettings(fs: FileSystem, config: BacklogConfig, used: Set<strin
 	};
 }
 
+async function readUpgradeText(path: string) {
+	const bytes = await readFile(path);
+	try {
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+	} catch (cause) {
+		throw new Error(`Cannot upgrade ${path}: invalid UTF-8.`, { cause });
+	}
+}
+
 async function readRecord(path: string) {
 	try {
-		const before = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(path));
+		const before = await readUpgradeText(path);
 		const header = markdownHeader(before);
 		const { frontmatter } = parseMarkdown(header);
 		return { before, header, frontmatter };
@@ -189,22 +197,58 @@ async function planDocuments(fs: FileSystem) {
 	return { changes, unreadable };
 }
 
+// The tracker identifies an unmarked card by its inode and birth time until its first ordinary edit.
+async function updateLegacyTask(root: string, { path, before, after }: RecordChange) {
+	const file = await open(path, "r+");
+	try {
+		const opened = await file.stat({ bigint: true });
+		await checkUpgradePath(root, path);
+		const current = await stat(path, { bigint: true });
+		const original = Buffer.from(before);
+		if (
+			opened.nlink !== 1n ||
+			opened.ino !== current.ino ||
+			opened.dev !== current.dev ||
+			!(await file.readFile()).equals(original)
+		) {
+			throw new Error(`${path} changed during upgrade. Try again.`);
+		}
+		const replace = async (bytes: Buffer) => {
+			let offset = 0;
+			while (offset < bytes.length) {
+				const { bytesWritten } = await file.write(bytes, offset, bytes.length - offset, offset);
+				if (!bytesWritten) throw new Error(`Cannot write ${path}`);
+				offset += bytesWritten;
+			}
+			await file.truncate(bytes.length);
+			await file.sync();
+		};
+		try {
+			await replace(Buffer.from(after));
+		} catch (error) {
+			await replace(original);
+			throw error;
+		}
+	} finally {
+		await file.close();
+	}
+}
+
 async function applyChange(fs: FileSystem, change: RecordChange) {
-	const { id, kind, path, before, completedPath } = change;
+	const { id, kind, path, before, after, completedPath } = change;
 	const apply = async () => {
 		await checkUpgradePath(fs.rootDir, path);
-		// Replacing a task file must not invalidate tracker subscriptions to its legacy identity.
-		let after = change.after;
-		if (kind === "task" && before !== after) {
-			after = preserveTaskGeneration(after, legacyTaskGeneration(await stat(path, { bigint: true })));
+		if (before !== after) {
+			if (kind === "task" && !Object.hasOwn(parseMarkdown(markdownHeader(before)).frontmatter, "task_generation")) {
+				await updateLegacyTask(fs.rootDir, change);
+			} else await fs.writeRecordIfUnchanged(path, before, after, id);
 		}
-		if (before !== after) await fs.writeRecordIfUnchanged(path, before, after, id);
 		if (completedPath) {
 			await checkUpgradePath(fs.rootDir, completedPath);
 			await mkdir(dirname(completedPath), { recursive: true });
 			await fs.withRecordMove(async () => {
-				if ((await readFile(path, "utf8")) !== after) throw new Error(`${path} changed during upgrade. Try again.`);
-				await moveWithoutReplacing(path, completedPath, { preserveGeneration: true });
+				if ((await readUpgradeText(path)) !== after) throw new Error(`${path} changed during upgrade. Try again.`);
+				await moveWithoutReplacing(path, completedPath);
 			});
 		}
 	};
@@ -225,7 +269,8 @@ export async function upgradeV1Project(projectRoot: string, mode: "startup" | "i
 	if (!planned && mode === "startup") return;
 	await checkUpgradePath(root, join(root, "AGENTS.md"));
 	const claude = join(root, "CLAUDE.md");
-	if (await checkUpgradePath(root, claude)) await readInstructionText(claude);
+	// A directory is reported by the per-file refresh, not treated as damaged instruction text.
+	if ((await checkUpgradePath(root, claude)) && !(await stat(claude)).isDirectory()) await readInstructionText(claude);
 	if (!planned) return;
 	const fs = new FileSystem(root);
 	const { configPath, backlogPath } = fs.resolveBacklogDirectoryInfo();
@@ -241,7 +286,7 @@ export async function upgradeV1Project(projectRoot: string, mode: "startup" | "i
 		await checkUpgradePath(root, join(root, "CLAUDE.md"));
 		await checkUpgradePath(root, configPath);
 		await checkUpgradeDirectories(fs);
-		const source = await readFile(configPath, "utf8");
+		const source = await readUpgradeText(configPath);
 		const config = fs.parseConfig(source, "1.x");
 		const [tasks, docs] = await Promise.all([planTasks(fs, config), planDocuments(fs)]);
 		const { settings } = tasks;
@@ -250,7 +295,7 @@ export async function upgradeV1Project(projectRoot: string, mode: "startup" | "i
 			? `Cannot finish the 2.0 upgrade. Run 'backlog doctor' to check unreadable documents: ${docs.unreadable.join(", ") || fs.docsDir}.`
 			: undefined;
 		if (pending && mode === "init") throw new Error(pending);
-		if ((await readFile(configPath, "utf8")) !== source) {
+		if ((await readUpgradeText(configPath)) !== source) {
 			throw new Error(`${configPath} changed during upgrade. Run the command again.`);
 		}
 		// The task project fields are evidence for the config change. Keep them until it succeeds.

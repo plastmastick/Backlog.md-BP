@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { link, mkdir, readFile, symlink, unlink } from "node:fs/promises";
+import { link, mkdir, readFile, stat, symlink, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { $ } from "bun";
 import { CLI_AGENT_NUDGE_VERSION } from "../guidelines/index.ts";
+import { legacyTaskGeneration } from "../utils/task-generation.ts";
 import { getTestCliPath } from "./test-cli.ts";
 import { createTestDirOutsideRepository, safeCleanup } from "./test-utils.ts";
 
@@ -22,6 +23,53 @@ describe("Backlog 1.x first use", () => {
 		root = await createTestDirOutsideRepository("upgrade-v1");
 	});
 	afterEach(async () => safeCleanup(root));
+
+	it.each(["config", "task"])("rejects invalid UTF-8 in a %s comment before any upgrade writes", async (kind) => {
+		const settings = "backlog/config.yml";
+		const task = "backlog/tasks/task-1 - Sample.md";
+		const comment = Buffer.from([35, 32, 255, 10]);
+		const yaml = Buffer.concat([
+			Buffer.from(`${config}projects: [Storefront]\n`),
+			kind === "config" ? comment : Buffer.alloc(0),
+		]);
+		const card = Buffer.concat([
+			Buffer.from("---\nid: TASK-1\ntitle: Sample\nproject: Storefront\n"),
+			kind === "task" ? comment : Buffer.alloc(0),
+			Buffer.from("---\nBody\n"),
+		]);
+		await Bun.write(file(settings), yaml);
+		await Bun.write(file(task), card);
+		await Bun.write(file("AGENTS.md"), oldBlock);
+		const result = await cli("task", "list").nothrow();
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr.toString()).toMatch(/UTF-8/i);
+		expect(await readFile(file(settings))).toEqual(yaml);
+		expect(await readFile(file(task))).toEqual(card);
+		expect(await read("AGENTS.md")).toBe(oldBlock);
+	});
+
+	it("does not assign a generation on first read but records one on an ordinary edit", async () => {
+		const task = "backlog/tasks/task-1 - Sample.md";
+		const other = "backlog/tasks/task-2 - Other.md";
+		const untouched = "---\nid: TASK-2\ntitle: Other\nstatus: Open\n---\nBody\n";
+		await Bun.write(file("backlog/config.yml"), config);
+		await Bun.write(file(other), untouched);
+		await Bun.write(file(task), "---\nid: TASK-1\ntitle: Sample\nstatus: Open\nproject: Storefront\n---\nBody\n");
+		const identity = () => stat(file(task), { bigint: true }).then(legacyTaskGeneration);
+		const original = await identity();
+		await cli("task", "list");
+		expect(await identity()).toBe(original);
+		const upgraded = await read(task);
+		expect(upgraded).not.toContain("task_generation:");
+		expect(upgraded).toContain("labels:");
+		expect(upgraded).toEndWith("---\nBody\n");
+		await cli("task", "list");
+		expect(await read(task)).toBe(upgraded);
+		expect(await read(other)).toBe(untouched);
+		await cli("task", "edit", "1", "--add-label", "checked");
+		expect(await read(task)).toContain("task_generation:");
+		if (original) expect(await read(task)).toContain(original);
+	});
 
 	it("refuses invalid UTF-8 before appending instructions or moving records", async () => {
 		const bytes = Buffer.from([35, 32, 255, 10]);
@@ -298,15 +346,20 @@ describe("Backlog 1.x first use", () => {
 		expect(await read("AGENTS.md")).toContain(currentVersion);
 	});
 
-	it("keeps readable documents available and retries a broken document after repair", async () => {
+	it.each(["yaml", "utf8"])("keeps readable documents available and retries after %s repair", async (kind) => {
 		await Bun.write(file("backlog/config.yml"), config);
 		const broken = "backlog/docs/doc-2 - Broken.md";
 		await Bun.write(file("backlog/docs/doc-1 - Good.md"), "---\nid: doc-1\ntitle: Good\n---\nVisible\n");
-		await Bun.write(file(broken), "---\nid: doc-2\ntitle: [broken\ntags: [receipt]\n---\n");
+		const bytes =
+			kind === "yaml"
+				? Buffer.from("---\nid: doc-2\ntitle: [broken\ntags: [receipt]\n---\n")
+				: Buffer.concat([Buffer.from("---\nid: doc-2\ntitle: Broken\ntags: [receipt]\n---\n"), Buffer.from([255])]);
+		await Bun.write(file(broken), bytes);
 
 		const result = await cli("doc", "view", "doc-1", "--plain");
 		expect(result.stdout.toString()).toContain("Visible");
 		expect(result.stderr.toString()).toContain("doc-2 - Broken.md");
+		expect(await readFile(file(broken))).toEqual(bytes);
 		expect(await Bun.file(file("AGENTS.md")).exists()).toBe(false);
 
 		await Bun.write(file(broken), "---\nid: doc-2\ntitle: Fixed\ntags: [receipt]\n---\n");
