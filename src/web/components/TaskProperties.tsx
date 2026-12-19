@@ -391,18 +391,17 @@ const propertyIcons = {
   branch: BranchIcon,
 };
 
-function PropertyRow({ field, children, fullWidth }: {
-  field: keyof typeof propertyIcons;
+export function PropertyRow({ field, label, children, fullWidth }: {
   children: React.ReactNode;
   fullWidth?: boolean;
-}) {
+} & ({ field: keyof typeof propertyIcons; label?: never } | { label: string; field?: never })) {
   const { t } = useI18n();
-  const Icon = propertyIcons[field];
+  const Icon = field && propertyIcons[field];
   return (
     <div className={`grid min-w-0 grid-cols-1 items-start gap-0.5 @[15.5rem]:grid-cols-[6.75rem_minmax(0,1fr)] @[15.5rem]:gap-2 ${fullWidth ? "col-span-full" : ""}`}>
       <dt className="flex min-h-8 items-center gap-1.5 text-[13px] text-ink-2 wrap-anywhere">
-        <Icon className="size-3.5 shrink-0 text-ink-3" />
-        {t(`common.${field}`)}
+        {Icon && <Icon className="size-3.5 shrink-0 text-ink-3" />}
+        {field ? t(`common.${field}`) : label}
       </dt>
       <dd className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 text-sm font-medium text-ink">{children}</dd>
     </div>

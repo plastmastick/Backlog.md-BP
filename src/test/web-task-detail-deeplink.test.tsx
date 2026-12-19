@@ -1565,6 +1565,17 @@ describe("task detail routes", () => {
 			const container = await renderApp(`/tasks/${task.id}`);
 			expect(container.querySelector("nav[aria-label='Breadcrumb']")?.textContent).toContain("ALP-101");
 			const field = container.querySelector<HTMLInputElement>('input[aria-label="Canonical task ID"]')!;
+			const cells = Array.from(field.closest("dl")?.children ?? []);
+			const valueFor = (label: string) => {
+				const cell = cells.find((item) => item.querySelector(":scope > dt")?.textContent === label);
+				expect(cell?.children.length, label).toBe(2);
+				return cell?.querySelector(":scope > dd");
+			};
+			expect(valueFor("Canonical task ID")?.contains(field)).toBe(true);
+			expect(valueFor("Board project")?.textContent).toBe("Sample Alpha");
+			for (const role of TASK_ROLE_FIELDS) {
+				expect(valueFor(role.label)?.contains(roleChipInput(container, role.field))).toBe(true);
+			}
 			expect(field.value).toBe(task.id);
 			await act(async () => field.focus());
 			expect(field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0)).toBe(task.id);

@@ -7,7 +7,7 @@ import BoardProjectSelect from "./BoardProjectSelect";
 import { TaskStageDurations } from "./TaskStageDurations";
 import { needsCompletionOverride } from "../../core/task-completion";
 import { useLinkExitGuard } from "../hooks/useLinkExitGuard";
-import TaskProperties, { type TaskPropertyOptions, type TaskPropertyUpdate, type TaskPropertyValues } from "./TaskProperties";
+import TaskProperties, { PropertyRow, type TaskPropertyOptions, type TaskPropertyUpdate, type TaskPropertyValues } from "./TaskProperties";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type AcceptanceCriterion,
@@ -1837,15 +1837,6 @@ function TaskActivity({ task }: { task: Task }) {
         </li>
       ))}
     </ol>
-  );
-}
-
-function PropertyRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <>
-      <dt className="flex min-h-[26px] items-center text-[12.5px] text-ink-3">{label}</dt>
-      <dd className="flex min-h-[26px] min-w-0 flex-wrap items-center gap-1.5 text-sm font-medium text-ink">{children}</dd>
-    </>
   );
 }
 
