@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, parse } from "node:path";
 import { $ } from "bun";
 import { CLI_AGENT_NUDGE, CLI_AGENT_NUDGE_VERSION, Core } from "../index.ts";
@@ -182,63 +182,23 @@ describe("CLI Integration", () => {
 			expect(claude).toContain(CLI_AGENT_NUDGE);
 		});
 
-		describe("a 1.x block in GEMINI.md, with auto_commit on", () => {
-			const olderBlock =
+		it("leaves 1.x instruction blocks in other files untouched during upgrade and reinitialization", async () => {
+			await $`bun ${CLI_PATH} init Shop --defaults --no-git`.cwd(TEST_DIR).quiet();
+			const oldCli =
 				"<!-- BACKLOG.MD GUIDELINES START -->\n<!-- backlog.md-instructions-version: 1.57.4 -->\nOld\n<!-- BACKLOG.MD GUIDELINES END -->";
-			const olderGemini = `# Gemini notes\n\n${olderBlock}\n`;
-			let gemini: string;
+			const oldMcp = "<!-- BACKLOG.MD MCP GUIDELINES START -->\nOld\n<!-- BACKLOG.MD MCP GUIDELINES END -->";
+			const agents = join(TEST_DIR, "AGENTS.md");
+			const otherFiles = [
+				[join(TEST_DIR, "GEMINI.md"), oldMcp],
+				[join(TEST_DIR, ".github", "copilot-instructions.md"), oldCli],
+			] as const;
+			await Bun.write(agents, oldCli);
+			for (const [file, content] of otherFiles) await Bun.write(file, content);
 
-			// A project set up by 1.x, where init runs again: AGENTS.md and GEMINI.md hold the older block.
-			beforeEach(async () => {
-				gemini = join(TEST_DIR, "GEMINI.md");
-				await $`git init -b main`.cwd(TEST_DIR).quiet();
-				await $`bun ${CLI_PATH} init GeminiProj --defaults`.cwd(TEST_DIR).quiet();
-				await $`bun ${CLI_PATH} config set autoCommit true`.cwd(TEST_DIR).quiet();
-				await Bun.write(join(TEST_DIR, "AGENTS.md"), `${olderBlock}\n`);
-				await Bun.write(gemini, olderGemini);
-			});
-
-			const commitAll = async () => {
-				await $`git add -A`.cwd(TEST_DIR).quiet();
-				await $`git commit -m "1.x project"`.cwd(TEST_DIR).quiet();
-			};
-			const lastCommitFiles = async () =>
-				(await $`git show --name-only --pretty=format: HEAD`.cwd(TEST_DIR).text()).trim();
-
-			it("brings it current and names it, but leaves the file out of the commit", async () => {
-				// People often keep personal agent files out of git. Init must not try to commit one.
-				await Bun.write(join(TEST_DIR, ".gitignore"), "GEMINI.md\n");
-				await commitAll();
-
-				const firstOutput = await $`bun ${CLI_PATH} init GeminiProj --defaults`.cwd(TEST_DIR).text();
-				const secondOutput = await $`bun ${CLI_PATH} init GeminiProj --defaults`.cwd(TEST_DIR).text();
-
-				expect(firstOutput).toContain("Updated: AGENTS.md, GEMINI.md");
-				expect(await lastCommitFiles()).toBe("AGENTS.md");
-				expect(secondOutput).toContain("Unchanged: AGENTS.md");
-				expect(secondOutput).not.toContain("GEMINI.md");
-				const geminiText = await Bun.file(gemini).text();
-				expect(geminiText.startsWith("# Gemini notes\n\n<!-- BACKLOG.MD GUIDELINES START -->")).toBe(true);
-				expect(geminiText).toContain(`<!-- backlog.md-instructions-version: ${CLI_AGENT_NUDGE_VERSION} -->`);
-				expect(geminiText).toContain(CLI_AGENT_NUDGE);
-			});
-
-			it("warns when it cannot write the file and still finishes init", async () => {
-				await commitAll();
-				await chmod(gemini, 0o444);
-				let result: { exitCode: number; stdout: Buffer; stderr: Buffer };
-				try {
-					result = await $`bun ${CLI_PATH} init GeminiProj --defaults`.cwd(TEST_DIR).quiet().nothrow();
-				} finally {
-					await chmod(gemini, 0o644);
-				}
-
-				expect(result.exitCode).toBe(0);
-				expect(result.stderr.toString()).toContain("Could not update Backlog instructions in GEMINI.md: ");
-				expect(result.stdout.toString()).toContain("Updated: AGENTS.md");
-				expect(await lastCommitFiles()).toBe("AGENTS.md");
-				expect(await Bun.file(gemini).text()).toBe(olderGemini);
-			});
+			await $`bun ${CLI_PATH} task list --plain`.cwd(TEST_DIR).quiet();
+			expect(await Bun.file(agents).text()).toContain(CLI_AGENT_NUDGE);
+			await $`bun ${CLI_PATH} init Shop --defaults --no-git`.cwd(TEST_DIR).quiet();
+			for (const [file, content] of otherFiles) expect(await Bun.file(file).text()).toBe(content);
 		});
 
 		it("documents reserved task prefixes and zero-prompt agent file writes in init help", async () => {
@@ -382,7 +342,7 @@ describe("CLI Integration", () => {
 		});
 	});
 
-	it("leaves older managed instructions alone in commands that print text", async () => {
+	it("upgrades 1.x once and keeps later text commands quiet", async () => {
 		await $`bun ${CLI_PATH} init Shop --defaults --no-git`.cwd(TEST_DIR).quiet();
 		const olderInstructions =
 			"<!-- BACKLOG.MD GUIDELINES START -->\n<!-- backlog.md-instructions-version: 0.0.1 -->\nOld\n<!-- BACKLOG.MD GUIDELINES END -->";
@@ -391,6 +351,14 @@ describe("CLI Integration", () => {
 		const nested = join(TEST_DIR, "src");
 		await mkdir(nested);
 
+		const first = await $`bun ${CLI_PATH} agent-instructions`.cwd(nested).quiet();
+		expect(first.stderr.toString()).toContain("Updated Backlog instructions");
+		expect(first.stdout.toString()).not.toContain("Updated Backlog instructions");
+		for (const file of instructionFiles) expect(await Bun.file(file).text()).toContain(CLI_AGENT_NUDGE);
+		// The current AGENTS.md is the upgrade marker. A stale secondary file alone does not retrigger it.
+		const agents = await Bun.file(join(TEST_DIR, "AGENTS.md")).text();
+		const claude = join(TEST_DIR, "CLAUDE.md");
+		await Bun.write(claude, olderInstructions);
 		const runs: Array<[string, string[]]> = [
 			[nested, ["agent-instructions"]],
 			[TEST_DIR, ["--plain"]],
@@ -400,7 +368,8 @@ describe("CLI Integration", () => {
 			const result = await $`bun ${[CLI_PATH, ...args]}`.cwd(cwd).quiet();
 			expect([args.join(" "), result.stderr.toString()]).toEqual([args.join(" "), ""]);
 		}
-		for (const file of instructionFiles) expect(await Bun.file(file).text()).toBe(olderInstructions);
+		expect(await Bun.file(join(TEST_DIR, "AGENTS.md")).text()).toBe(agents);
+		expect(await Bun.file(claude).text()).toBe(olderInstructions);
 	});
 
 	describe("backlog mcp", () => {

@@ -847,6 +847,8 @@ export const ru = {
 	"milestones.showAllTasks": "Показать все задачи ({count})",
 	"milestones.noTasksMatchSearch": "Нет задач по запросу «{query}»",
 	"milestones.completedMilestones": "Завершённые вехи",
+	"milestones.matchOne": "Найдено: {count}",
+	"milestones.matchOther": "Найдено: {count}",
 	"milestones.noMilestones": "Вех пока нет",
 	"milestones.reassignTasksChoice": "Выберите веху для переноса задач.",
 	"milestones.leaveWithoutMilestone": "Убрать веху у задач",

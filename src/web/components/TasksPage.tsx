@@ -543,6 +543,8 @@ export default function TasksPage({
 									milestoneEntities={milestoneEntities}
 									archivedMilestones={archivedMilestones}
 									laneMode={laneMode}
+									filterKey={filtered ? writeTaskFilters(new URLSearchParams(), filters).toString() : ""}
+									focusMilestone={Boolean(filters.milestone)}
 									availablePriorities={availablePriorities}
 									hideEmptyColumns={hideEmptyColumns}
 									dateFormat={dateFormat}

@@ -57,6 +57,11 @@ export function serializeConfig(config: BacklogConfig, original: string | undefi
 	for (const [key, field] of Object.entries(CRM_VISIBILITY)) {
 		if (typeof config[field] === "boolean") values[key] = config[field];
 	}
+	return patchConfigValues(original, path, values);
+}
+
+/** A project upgrade changes only its own keys and must not fill in unrelated defaults. */
+export function patchConfigValues(original: string | undefined, path: string, values: Record<string, unknown>): string {
 	try {
 		const document: Document = parseDocument(original ?? "", { uniqueKeys: false });
 		if (document.errors.length) throw document.errors[0];

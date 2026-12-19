@@ -270,7 +270,8 @@ describe("workspace-owned records", () => {
 			fail.mockRestore();
 		}
 		const moved = await promoteWorkspaceDocument(folder, "api", doc.id);
-		const committed = await $`git show ${`HEAD:${relative(cwd, path)}`}`.cwd(cwd).text();
+		const gitPath = relative(cwd, path).replaceAll("\\", "/");
+		const committed = await $`git show ${`HEAD:${gitPath}`}`.cwd(cwd).text();
 		expect(committed).toContain(`.::${moved.id}`);
 		expect((await $`git diff --cached --name-only`.cwd(cwd).text()).trim()).toBe("unrelated.md");
 	});
